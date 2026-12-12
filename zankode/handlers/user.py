@@ -10,6 +10,10 @@ from ..forcejoin import (
     JOIN_CALLBACK, invalidate, is_member, join_keyboard, join_prompt_text,
     missing_channels,
 )
+from ..testaccounts import (
+    issue_test, test_is_xui, test_result_text, test_summary,
+)
+from ..xui import XUIClient
 
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
@@ -247,30 +251,36 @@ async def user_callback(q, context, data: str):
             )
             return
 
-        if test_stock_count() <= 0:
-            await edit(
-                q,
-                "🧪 <b>اکانت تست 50MB</b>\n\nفعلاً اکانت تست نداریم.",
-                InlineKeyboardMarkup([
-                    [user_button("🔄 بررسی موجودی", callback_data="u:test", style="primary")],
-                    [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
-                ])
-            )
+        ok, payload = await issue_test(XUIClient(), uid, context.bot)
+        if not ok:
+            if payload == "out_of_stock":
+                await edit(
+                    q,
+                    "🧪 <b>اکانت تست</b>\n\nفعلاً اکانت تست نداریم.",
+                    InlineKeyboardMarkup([
+                        [user_button("🔄 بررسی موجودی", callback_data="u:test", style="primary")],
+                        [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
+                    ])
+                )
+            elif payload == "already_claimed":
+                await edit(q, "🧪 <b>اکانت تست</b>\n\nاین حساب قبلاً تست گرفته است.", home_kb())
+            elif str(payload).startswith("provision_failed"):
+                await edit(
+                    q,
+                    "⚠️ <b>صدور تست انجام نشد</b>\n\n"
+                    "مشکلی در ساخت اکانت پیش آمد؛ لطفاً به پشتیبانی اطلاع بده.",
+                    home_kb(),
+                )
+            else:
+                await edit(q, f"🧪 <b>اکانت تست</b>\n\n{esc(payload)}", home_kb())
             return
 
-        config = pop_test_stock_for_user(uid)
-        if not config:
-            await edit(q, "🧪 <b>اکانت تست 50MB</b>\n\nفعلاً اکانت تست نداریم.", home_kb())
-            return
+        if not test_is_xui():
+            await check_test_low_stock(context.bot)
 
-        audit(uid, "test_account_claim", "instant_one_per_telegram_id")
-        await check_test_low_stock(context.bot)
         await edit(
             q,
-            "🎉 <b>اکانت تست 50MB شما آماده شد</b>\n\n"
-            "🔐 کانفیگ تست:\n"
-            f"<code>{esc(config)}</code>\n\n"
-            "این تست فقط یک‌بار برای هر حساب صادر می‌شود.",
+            test_result_text(payload),
             InlineKeyboardMarkup([
                 [user_button("🛍️ خرید سرویس", callback_data="u:plans", style="success")],
                 [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],

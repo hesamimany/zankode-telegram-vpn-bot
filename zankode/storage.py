@@ -292,6 +292,9 @@ def init_db():
         """)
 
         # Safe migrations for existing config_shop.db
+        ensure_column(c, "test_claims", "client_email", "TEXT")
+        ensure_column(c, "test_claims", "sub_id", "TEXT")
+        ensure_column(c, "test_claims", "mode", "TEXT NOT NULL DEFAULT 'inventory'")
         ensure_column(c, "plans", "duration_days", "INTEGER NOT NULL DEFAULT 30")
         ensure_column(c, "plans", "provision_mode", "TEXT NOT NULL DEFAULT 'inventory'")
         ensure_column(c, "plans", "xui_inbound_ids", "TEXT NOT NULL DEFAULT ''")
@@ -1456,6 +1459,17 @@ def get_test_claim(uid: int):
             "SELECT * FROM test_claims WHERE user_id=?",
             (uid,)
         ).fetchone()
+
+def record_test_claim_xui(uid: int, *, email: str, sub_id: str, config_text: str) -> None:
+    """Record a 3x-ui-mode test claim. inventory_id is 0 for this mode."""
+    with db() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO test_claims"
+            "(user_id,inventory_id,config_text,claimed_at,client_email,sub_id,mode) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (uid, 0, config_text, now(), email, sub_id, "xui"),
+        )
+
 
 def pop_test_stock_for_user(uid: int) -> Optional[str]:
     """

@@ -9,6 +9,10 @@ from ..ui import _user_icon_setting_key
 from ..services import *
 from ..forcejoin import invalidate, validate_channels, validate_report
 from .admin_views import *
+from .xuiactions import (
+    email_for, render_client_detail, render_clients_list,
+)
+from ..xuimanage import reset_client_traffic, set_client_enabled
 
 async def admin_callback(q, context, data: str):
     aid = q.from_user.id
@@ -583,11 +587,110 @@ async def admin_callback(q, context, data: str):
             f"🟢 فعال محلی: <b>{metrics['active']}</b> • ⛔ غیرفعال: <b>{metrics['disabled']}</b>\n"
             f"⚠️ دارای خطا: <b>{metrics['errors']}</b>",
             InlineKeyboardMarkup([
+                [InlineKeyboardButton("👥 مدیریت کلاینت‌ها", callback_data="a:xuic:1")],
+                [InlineKeyboardButton("➕ کلاینت جدید", callback_data="a:xuinew")],
                 [InlineKeyboardButton("🔄 تست دوباره اتصال", callback_data="a:xui")],
                 [InlineKeyboardButton("📦 پلن‌ها", callback_data="a:plans")],
                 [InlineKeyboardButton("🔙 ابزارها", callback_data="a:more")],
             ])
         )
+        return
+
+    if data.startswith("a:xuic:"):
+        page = to_int(data.rsplit(":", 1)[1]) or 1
+        await render_clients_list(q, context, page)
+        return
+
+    if data.startswith("a:xuiv:"):
+        await render_client_detail(q, data.rsplit(":", 1)[1])
+        return
+
+    if data == "a:xuinew":
+        set_action(aid, "xui_new_client", "")
+        await context.bot.send_message(
+            ADMIN_USER_ID,
+            "➕ <b>کلاینت جدید 3X-UI</b>\n\n"
+            "مشخصات را در یک خط بفرست، با کاما جدا شده:\n"
+            "<code>email, حجم‌GB, روز, IP, inboundIDs</code>\n\n"
+            "مثال:\n<code>ali-01, 30, 30, 2, 2,3</code>\n\n"
+            "۰ برای حجم = نامحدود • ۰ برای IP = بدون محدودیت",
+            parse_mode="HTML",
+        )
+        return
+
+    if data.startswith("a:xuitog:"):
+        tok = data.rsplit(":", 1)[1]
+        email = email_for(tok)
+        if not email:
+            await answer(q, "⌛️ منقضی شده؛ لیست را دوباره باز کن.", True)
+            return
+        xui = XUIClient()
+        try:
+            cur = await xui.get_client(email)
+            enabled = bool((cur.get("client") or {}).get("enable", True))
+            await set_client_enabled(xui, email, not enabled)
+            await answer(q, "غیرفعال شد ⛔" if enabled else "فعال شد ✅")
+        except Exception as exc:
+            await answer(q, str(exc)[:150], True)
+        await render_client_detail(q, tok)
+        return
+
+    if data.startswith("a:xuiq:"):
+        tok = data.rsplit(":", 1)[1]
+        if not email_for(tok):
+            await answer(q, "⌛️ منقضی شده.", True); return
+        set_action(aid, "xui_set_quota", tok)
+        await context.bot.send_message(ADMIN_USER_ID, "📊 حجم جدید را به GB بفرست (۰ = نامحدود).")
+        return
+
+    if data.startswith("a:xuid:"):
+        tok = data.rsplit(":", 1)[1]
+        if not email_for(tok):
+            await answer(q, "⌛️ منقضی شده.", True); return
+        set_action(aid, "xui_set_days", tok)
+        await context.bot.send_message(ADMIN_USER_ID, "📅 چند روز از امروز تمدید شود؟")
+        return
+
+    if data.startswith("a:xuir:"):
+        tok = data.rsplit(":", 1)[1]
+        email = email_for(tok)
+        if not email:
+            await answer(q, "⌛️ منقضی شده.", True); return
+        try:
+            await reset_client_traffic(XUIClient(), email)
+            await answer(q, "مصرف صفر شد 🔄")
+        except Exception as exc:
+            await answer(q, str(exc)[:150], True)
+        await render_client_detail(q, tok)
+        return
+
+    if data.startswith("a:xuidel:"):
+        tok = data.rsplit(":", 1)[1]
+        email = email_for(tok)
+        if not email:
+            await answer(q, "⌛️ منقضی شده.", True); return
+        await edit(
+            q,
+            f"⚠️ <b>حذف کلاینت</b>\n\nکلاینت <code>{esc(email)}</code> واقعاً از پنل حذف شود؟\n"
+            "این کار اتصال کاربر را قطع می‌کند.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ بله، حذف کن", callback_data=f"a:xuidelok:{tok}")],
+                [InlineKeyboardButton("❌ انصراف", callback_data=f"a:xuiv:{tok}")],
+            ]),
+        )
+        return
+
+    if data.startswith("a:xuidelok:"):
+        tok = data.rsplit(":", 1)[1]
+        email = email_for(tok)
+        if not email:
+            await answer(q, "⌛️ منقضی شده.", True); return
+        try:
+            await XUIClient().delete_client(email)
+            await answer(q, "کلاینت حذف شد.")
+        except Exception as exc:
+            await answer(q, str(exc)[:150], True)
+        await render_clients_list(q, context, 1)
         return
 
     if data.startswith("a:xretry:"):
@@ -1082,6 +1185,10 @@ async def admin_callback(q, context, data: str):
         await render_force_join(q)
         return
 
+    if data == "a:test":
+        await render_test_settings(q)
+        return
+
     if data.startswith("a:set:"):
         k = data.rsplit(":",1)[1]
         if k == "auto":
@@ -1094,6 +1201,13 @@ async def admin_callback(q, context, data: str):
             set_setting("force_join_enabled", "0" if setting_on("force_join_enabled") else "1")
             invalidate()
             await render_force_join(q); return
+        if k == "testtoggle":
+            set_setting("test_enabled", "0" if setting_on("test_enabled") else "1")
+            await render_test_settings(q); return
+        if k == "testmode":
+            cur = str(setting("test_mode", "inventory") or "inventory").lower()
+            set_setting("test_mode", "inventory" if cur == "xui" else "xui")
+            await render_test_settings(q); return
         if k == "joincheck":
             rows = await validate_channels(context.bot)
             await edit(q, validate_report(rows), InlineKeyboardMarkup([
@@ -1105,6 +1219,9 @@ async def admin_callback(q, context, data: str):
             "shop":"shop_name", "card":"card_number", "holder":"card_holder",
             "support":"support_username", "welcome":"welcome_text",
             "joinchannel":"force_join_channel",
+            "testinbounds":"test_xui_inbound_ids", "testtraffic":"test_xui_traffic_gb",
+            "testdays":"test_xui_days", "testip":"test_xui_ip_limit",
+            "teststock":"test_stock_input",
             "unpaidhours":"unpaid_order_expiry_hours",
             "testlow":"test_low_stock_threshold",
             "lostdays":"lost_customer_days",
@@ -1117,6 +1234,11 @@ async def admin_callback(q, context, data: str):
                 "testlow": "🚨 وقتی موجودی تست به چند عدد رسید هشدار بدهم؟",
                 "lostdays": "💤 مشتری بعد از چند روز بدون خرید، از‌دست‌رفته حساب شود؟",
                 "vipmin": "👑 حداقل چند خرید موفق برای سطح VIP؟",
+                "testinbounds": "🛰 Inbound IDهای اکانت تست را بفرست (مثل <code>2,3</code>).",
+                "testtraffic": "📊 حجم اکانت تست به GB (۰ = نامحدود).",
+                "testdays": "📅 مدت اکانت تست به روز (مثلاً ۱ یا ۳).",
+                "testip": "📱 محدودیت IP اکانت تست (۰ = بدون محدودیت).",
+                "teststock": "⚡ کانفیگ‌های تست را بفرست؛ هر خط یک کانفیگ.",
                 "joinchannel": (
                     "📣 آیدی یا لینک کانال(ها) را بفرست.\n"
                     "برای چند کانال، با کاما یا خط جدید جدا کن:\n"

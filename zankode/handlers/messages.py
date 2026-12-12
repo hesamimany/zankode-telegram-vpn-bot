@@ -9,6 +9,9 @@ from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
 from ..forcejoin import invalidate, parse_channel
+from .xuiactions import email_for
+from ..xuimanage import set_client_expiry_days, set_client_quota
+from ..xui import XUIClient, bytes_from_gb
 from .admin_views import *
 from .admin_views import _config_preview, _broadcast_lock
 from .admin import reject
@@ -730,6 +733,8 @@ async def admin_action(update, context, a) -> bool:
             "unpaid_order_expiry_hours", "test_low_stock_threshold",
             "lost_customer_days", "vip_min_purchases",
             "force_join_channel",
+            "test_xui_inbound_ids", "test_xui_traffic_gb", "test_xui_days",
+            "test_xui_ip_limit", "test_stock_input",
         }
         if payload not in allowed:
             clear_action(aid)
@@ -750,6 +755,58 @@ async def admin_action(update, context, a) -> bool:
                 await m.reply_text("یک عدد معتبر بین ۱ تا ۳۶۵۰ بفرست.")
                 return True
             raw = str(value)
+
+        if payload in {"test_xui_inbound_ids"}:
+            ids = []
+            for part in raw.replace(";", ",").split(","):
+                n = to_int(part.strip())
+                if n and n > 0 and n not in ids:
+                    ids.append(n)
+            if not ids:
+                await m.reply_text("❌ حداقل یک Inbound ID معتبر بفرست (مثل <code>2,3</code>).", parse_mode="HTML")
+                return True
+            set_setting("test_xui_inbound_ids", ",".join(str(i) for i in ids))
+            clear_action(aid)
+            audit(aid, "setting", "test_xui_inbound_ids")
+            await m.reply_text(
+                "✅ Inbound IDها ذخیره شد.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🧪 صفحه‌ی اکانت تست", callback_data="a:test")],
+                ]),
+            )
+            return True
+
+        if payload in {"test_xui_traffic_gb", "test_xui_days", "test_xui_ip_limit"}:
+            value = to_int(raw)
+            if value is None or value < 0 or (payload == "test_xui_days" and value < 1):
+                await m.reply_text("❌ یک عدد معتبر بفرست.")
+                return True
+            set_setting(payload, str(value))
+            clear_action(aid)
+            audit(aid, "setting", payload)
+            await m.reply_text(
+                "✅ ذخیره شد.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🧪 صفحه‌ی اکانت تست", callback_data="a:test")],
+                ]),
+            )
+            return True
+
+        if payload == "test_stock_input":
+            lines = [l.strip() for l in m.text.splitlines() if l.strip()]
+            if not lines:
+                await m.reply_text("❌ هیچ کانفیگی پیدا نشد. هر خط یک کانفیگ بفرست.")
+                return True
+            added = add_test_stock(lines)
+            clear_action(aid)
+            audit(aid, "test_stock_add", f"count={added}")
+            await m.reply_text(
+                f"✅ {added} کانفیگ تست اضافه شد.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🧪 صفحه‌ی اکانت تست", callback_data="a:test")],
+                ]),
+            )
+            return True
 
         if payload == "force_join_channel":
             # Accepts several entries separated by comma, semicolon or newline.
@@ -811,6 +868,89 @@ async def admin_action(update, context, a) -> bool:
         clear_action(aid)
         audit(aid, "setting", payload)
         await m.reply_text("✅ تنظیم ذخیره شد.", reply_markup=admin_kb())
+        return True
+
+    if name == "xui_new_client":
+        if not m.text:
+            return True
+        parts = [p.strip() for p in m.text.replace("،", ",").split(",")]
+        if len(parts) < 3:
+            await m.reply_text(
+                "❌ فرمت درست نیست.\n<code>email, حجم‌GB, روز, IP, inboundIDs</code>\n"
+                "مثال: <code>ali-01, 30, 30, 2, 2,3</code>",
+                parse_mode="HTML",
+            )
+            return True
+        email = parts[0][:128]
+        gb = to_int(parts[1]) if len(parts) > 1 else 0
+        days = to_int(parts[2]) if len(parts) > 2 else 30
+        ip = to_int(parts[3]) if len(parts) > 3 and parts[3] else 1
+        inb_raw = parts[4] if len(parts) > 4 else ""
+        if not email or gb is None or gb < 0 or not days or days < 1:
+            await m.reply_text("❌ email/حجم/روز معتبر نیست.")
+            return True
+        inbound_ids = []
+        for chunk in inb_raw.replace(";", ",").split(","):
+            n = to_int(chunk.strip())
+            if n and n > 0 and n not in inbound_ids:
+                inbound_ids.append(n)
+        if not inbound_ids:
+            await m.reply_text("❌ حداقل یک Inbound ID لازم است.")
+            return True
+        clear_action(aid)
+        xui = XUIClient()
+        try:
+            import time as _t
+            await xui.create_client(
+                email=email,
+                inbound_ids=inbound_ids,
+                total_bytes=bytes_from_gb(gb),
+                expiry_ms=int((_t.time() + days * 86400) * 1000),
+                limit_ip=ip or 0,
+                tg_id=0,
+                comment="created from bot",
+            )
+            audit(aid, "xui_client_create", f"{email};inb={inbound_ids};gb={gb}")
+            await m.reply_text(
+                f"✅ کلاینت <code>{esc(email)}</code> ساخته شد.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("👥 لیست کلاینت‌ها", callback_data="a:xuic:1")],
+                ]),
+            )
+        except Exception as exc:
+            await m.reply_text(f"⛔ ساخت ناموفق:\n<code>{esc(str(exc)[:200])}</code>", parse_mode="HTML")
+        return True
+
+    if name in {"xui_set_quota", "xui_set_days"}:
+        if not m.text:
+            return True
+        tok = payload
+        email = email_for(tok)
+        if not email:
+            clear_action(aid)
+            await m.reply_text("⌛️ منقضی شده؛ لیست را دوباره باز کن.")
+            return True
+        value = to_int(m.text)
+        if value is None or value < 0 or (name == "xui_set_days" and value < 1):
+            await m.reply_text("❌ عدد معتبر بفرست.")
+            return True
+        clear_action(aid)
+        xui = XUIClient()
+        try:
+            if name == "xui_set_quota":
+                await set_client_quota(xui, email, value)
+            else:
+                await set_client_expiry_days(xui, email, value)
+            audit(aid, name, f"{email};value={value}")
+            await m.reply_text(
+                "✅ ذخیره شد.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("👤 مشاهده کلاینت", callback_data=f"a:xuiv:{tok}")],
+                ]),
+            )
+        except Exception as exc:
+            await m.reply_text(f"⛔ خطا:\n<code>{esc(str(exc)[:200])}</code>", parse_mode="HTML")
         return True
 
     if name == "ticket_reply":

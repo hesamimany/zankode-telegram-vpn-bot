@@ -85,6 +85,14 @@ def user_button(
 
     return InlineKeyboardButton(text, **kwargs)
 
+def _test_label() -> str:
+    try:
+        from .testaccounts import test_summary
+        return test_summary()
+    except Exception:
+        return "کانفیگ آماده"
+
+
 def main_kb(uid: int) -> InlineKeyboardMarkup:
     rows = [
         [user_menu_button("shop", "خرید سرویس", callback_data="u:plans", style="primary")],
@@ -101,7 +109,7 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
             user_menu_button("support", "پشتیبانی", callback_data="u:support", style="danger"),
         ],
         [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
-        [user_menu_button("test", "اکانت تست 50MB", callback_data="u:test", style="primary")],
+        [user_menu_button("test", f"اکانت تست ({_test_label()})", callback_data="u:test", style="primary")],
     ]
 
     # Admin panel remains visually/structurally unchanged.

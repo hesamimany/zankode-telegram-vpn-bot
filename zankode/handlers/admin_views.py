@@ -999,6 +999,7 @@ async def render_settings(q):
                 InlineKeyboardButton("👑 حد VIP", callback_data="a:set:vipmin"),
             ],
             [InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:fj")],
+            [InlineKeyboardButton("🧪 اکانت تست", callback_data="a:test")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 اکانت تست 50MB", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
@@ -1035,3 +1036,64 @@ async def render_force_join(q):
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )
+
+
+async def render_test_settings(q):
+    """Dedicated settings page for the free test account."""
+    from ..testaccounts import (
+        test_days, test_enabled, test_inbound_ids, test_ip_limit,
+        test_is_xui, test_ready, test_traffic_gb,
+    )
+
+    enabled = test_enabled()
+    xui = test_is_xui()
+    ok, reason = test_ready()
+
+    if xui:
+        inb = test_inbound_ids()
+        gb = test_traffic_gb()
+        mode_block = (
+            "🚚 روش تحویل: <b>3X-UI خودکار</b>\n"
+            f"🛰 Inbound IDs: <code>{esc(','.join(str(i) for i in inb) or '—')}</code>\n"
+            f"📊 حجم: <b>{'نامحدود' if gb <= 0 else str(gb) + ' GB'}</b>\n"
+            f"📅 مدت: <b>{test_days()} روز</b>\n"
+            f"📱 IP Limit: <b>{test_ip_limit()}</b>"
+        )
+    else:
+        mode_block = (
+            "🚚 روش تحویل: <b>انبار کانفیگ</b>\n"
+            f"⚡ موجودی: <b>{stock_count_test()}</b>"
+        )
+
+    status = "آماده ✅" if ok else f"غیرفعال ⛔ — {esc(reason)}"
+    rows = [
+        [InlineKeyboardButton(
+            "⛔ خاموش کردن تست" if enabled else "✅ روشن کردن تست",
+            callback_data="a:set:testtoggle",
+        )],
+        [InlineKeyboardButton("🚚 تغییر روش تحویل", callback_data="a:set:testmode")],
+    ]
+    if xui:
+        rows += [
+            [InlineKeyboardButton("🛰 Inbound IDs", callback_data="a:set:testinbounds")],
+            [InlineKeyboardButton("📊 حجم تست", callback_data="a:set:testtraffic"),
+             InlineKeyboardButton("📅 مدت تست", callback_data="a:set:testdays")],
+            [InlineKeyboardButton("📱 IP Limit", callback_data="a:set:testip")],
+        ]
+    else:
+        rows += [[InlineKeyboardButton("⚡ موجودی تست", callback_data="a:set:teststock")]]
+    rows.append([InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")])
+
+    await edit(
+        q,
+        "🧪 <b>اکانت تست</b>\n\n"
+        f"وضعیت: {status}\n"
+        f"{mode_block}\n\n"
+        "🔒 هر حساب تلگرام فقط یک بار تست می‌گیرد.",
+        InlineKeyboardMarkup(rows),
+    )
+
+
+def stock_count_test() -> int:
+    from ..storage import test_stock_count
+    return test_stock_count()
