@@ -752,25 +752,45 @@ async def admin_action(update, context, a) -> bool:
             raw = str(value)
 
         if payload == "force_join_channel":
-            # Accepts @name, name, t.me/name or a numeric -100... channel id.
-            raw = parse_channel(raw)
-            if raw:
+            # Accepts several entries separated by comma, semicolon or newline.
+            # Each may be @name, name, t.me/name, a link, or a numeric -100... id.
+            entries = []
+            for part in raw.replace(";", ",").replace("\n", ",").split(","):
+                norm = parse_channel(part)
+                if norm and norm not in entries:
+                    entries.append(norm)
+            if not entries:
+                await m.reply_text(
+                    "❌ هیچ کانال معتبری پیدا نشد.\n"
+                    "مثال: <code>@chan1, @chan2</code>",
+                    parse_mode="HTML",
+                )
+                return True
+
+            bad = []
+            for ch in entries:
                 try:
-                    await context.bot.get_chat(raw)
+                    await context.bot.get_chat(ch)
                 except TelegramError as exc:
-                    log.warning("force-join channel probe failed for %r: %s", raw, exc)
-                    await m.reply_text(
-                        "❌ کانال پیدا نشد یا ربات به آن دسترسی ندارد.\n"
-                        "آیدی یا لینک درست را بفرست (ربات باید ادمین کانال باشد)."
-                    )
-                    return True
-            set_setting("force_join_channel", raw)
+                    log.warning("force-join channel probe failed for %r: %s", ch, exc)
+                    bad.append(ch)
+            if bad:
+                await m.reply_text(
+                    "❌ این کانال‌ها پیدا نشدند یا ربات به آن‌ها دسترسی ندارد:\n"
+                    + "\n".join(f"• <code>{esc(c)}</code>" for c in bad)
+                    + "\n\nربات باید <b>ادمین کانال</b> باشد.",
+                    parse_mode="HTML",
+                )
+                return True
+
+            set_setting("force_join_channel", ", ".join(entries))
             invalidate()
             clear_action(aid)
-            audit(aid, "setting", "force_join_channel")
+            audit(aid, "setting", f"force_join_channel:{len(entries)}")
             await m.reply_text(
-                "✅ کانال ذخیره شد.\n\n"
-                "برای اینکه بررسی عضویت کار کند، ربات باید <b>ادمین کانال</b> باشد.",
+                f"✅ {len(entries)} کانال ذخیره شد.\n\n"
+                + "\n".join(f"• <code>{esc(c)}</code>" for c in entries)
+                + "\n\nبرای اطمینان، «🩺 بررسی کانال‌ها» را بزن.",
                 parse_mode="HTML",
                 reply_markup=admin_kb(),
             )

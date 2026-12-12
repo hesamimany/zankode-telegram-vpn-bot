@@ -1,7 +1,9 @@
 # Forced channel join
 
-Adds an optional gate that requires users to be a member of a Telegram channel
-before they can use the shop.
+Adds an optional gate that requires users to be a member of one or more
+Telegram channels before they can use the shop.
+
+Membership of **every** configured channel is required — not any one of them.
 
 ## Behaviour
 
@@ -31,15 +33,44 @@ Admin panel → **⚙️ تنظیمات فروشگاه**:
 | Button | Setting | Notes |
 |---|---|---|
 | 📣 عضویت اجباری | `force_join_enabled` | toggle |
-| 🔗 کانال | `force_join_channel` | `@name`, `name`, `t.me/name`, `https://t.me/name`, or a numeric `-100…` id |
+| 🔗 کانال‌ها | `force_join_channel` | one or more entries separated by `,` `;` or newline; each may be `@name`, `name`, `t.me/name`, a link, or a numeric `-100…` id (max 10) |
+| 🩺 بررسی کانال‌ها | — | runs the health check below |
 
 Accepted forms are normalised by `forcejoin.parse_channel()`. On save the
 channel is probed with `getChat`, so a typo is rejected immediately.
 
-**The bot must be an administrator of the channel**, otherwise Telegram
+**The bot must be an administrator of every channel**, otherwise Telegram
 returns `chat not found` for the membership lookup. For a private channel this
 is mandatory; a public channel also needs the bot to at least be able to read
 membership, which admin rights guarantee.
+
+## Channel health check
+
+**⚙️ تنظیمات فروشگاه → 🩺 بررسی کانال‌ها** reports, per channel:
+
+- whether the channel resolves at all (`getChat`), with its title;
+- whether the bot is a member, and its exact status
+  (`creator` / `administrator` / `member` / `left` / `kicked`);
+- whether that status is admin — the only status that makes membership lookups
+  reliable for private channels.
+
+The report ends with a pass/fail line, and has a **🔄 بررسی مجدد** button so you
+can fix a channel in Telegram and re-run without leaving the bot.
+
+Use it before enabling the gate: with `force_join_enabled=1` and a channel the
+bot cannot inspect, every lookup fails open and the gate silently blocks nobody.
+
+## Multi-channel behaviour
+
+- The setting holds a list; `forcejoin.force_join_channels()` splits on comma,
+  semicolon or newline, normalises each entry with `parse_channel()`,
+  de-duplicates and caps at 10.
+- `is_member()` requires **all** channels; it stops at the first non-member.
+- `missing_channels()` returns exactly the ones the user still needs, so the
+  prompt only lists what is actually missing.
+- A channel the bot cannot inspect (deleted, bot not admin) is skipped rather
+  than treated as "not joined" — that keeps a single misconfigured channel from
+  locking everyone out, and the health check is what surfaces it.
 
 ## Caching
 
@@ -50,5 +81,6 @@ cache, and changing the channel setting clears it entirely.
 
 ## Tests
 
-`tests/test_forcejoin.py` covers channel parsing, member-state mapping, the
-fail-open path, cache behaviour and the admin bypass.
+`tests/test_forcejoin.py` covers channel parsing (single and multi), the
+all-channels-required semantics, member-state mapping, the fail-open path,
+cache behaviour, the admin bypass, and the `validate_channels()` report.

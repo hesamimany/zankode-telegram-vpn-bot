@@ -8,6 +8,7 @@ from ..ui import *
 from ..services import *
 from ..forcejoin import (
     JOIN_CALLBACK, invalidate, is_member, join_keyboard, join_prompt_text,
+    missing_channels,
 )
 
 async def user_callback(q, context, data: str):
@@ -23,7 +24,8 @@ async def user_callback(q, context, data: str):
                 main_kb(uid),
             )
         else:
-            await edit(q, join_prompt_text(), join_keyboard())
+            missing = await missing_channels(context.bot, uid)
+            await edit(q, join_prompt_text(missing or None), join_keyboard(missing or None))
         return
 
     if data == "u:home":

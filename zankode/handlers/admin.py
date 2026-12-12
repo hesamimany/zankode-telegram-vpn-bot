@@ -7,7 +7,7 @@ from ..storage import *
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
-from ..forcejoin import invalidate
+from ..forcejoin import invalidate, validate_channels, validate_report
 from .admin_views import *
 
 async def admin_callback(q, context, data: str):
@@ -1090,6 +1090,13 @@ async def admin_callback(q, context, data: str):
             set_setting("force_join_enabled", "0" if setting_on("force_join_enabled") else "1")
             invalidate()
             await render_settings(q); return
+        if k == "joincheck":
+            rows = await validate_channels(context.bot)
+            await edit(q, validate_report(rows), InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔄 بررسی مجدد", callback_data="a:set:joincheck")],
+                [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
+            ]))
+            return
         mapping = {
             "shop":"shop_name", "card":"card_number", "holder":"card_holder",
             "support":"support_username", "welcome":"welcome_text",
@@ -1107,9 +1114,10 @@ async def admin_callback(q, context, data: str):
                 "lostdays": "💤 مشتری بعد از چند روز بدون خرید، از‌دست‌رفته حساب شود؟",
                 "vipmin": "👑 حداقل چند خرید موفق برای سطح VIP؟",
                 "joinchannel": (
-                    "📣 آیدی یا لینک کانال را بفرست.\n"
-                    "مثال: <code>@mychannel</code> یا <code>https://t.me/mychannel</code>\n\n"
-                    "⚠️ ربات باید <b>ادمین کانال</b> باشد تا بررسی عضویت کار کند."
+                    "📣 آیدی یا لینک کانال(ها) را بفرست.\n"
+                    "برای چند کانال، با کاما یا خط جدید جدا کن:\n"
+                    "<code>@chan1, @chan2</code>\n\n"
+                    "⚠️ ربات باید در <b>همه‌ی</b> کانال‌ها <b>ادمین</b> باشد تا بررسی عضویت کار کند."
                 ),
             }
             await context.bot.send_message(

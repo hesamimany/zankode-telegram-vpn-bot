@@ -1001,8 +1001,9 @@ async def render_settings(q):
             ],
             [
                 InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:set:jointoggle"),
-                InlineKeyboardButton("🔗 کانال", callback_data="a:set:joinchannel"),
+                InlineKeyboardButton("🔗 کانال‌ها", callback_data="a:set:joinchannel"),
             ],
+            [InlineKeyboardButton("🩺 بررسی کانال‌ها", callback_data="a:set:joincheck")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 اکانت تست 50MB", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
