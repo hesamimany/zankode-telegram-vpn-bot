@@ -489,12 +489,12 @@ async def admin_callback(q, context, data: str):
             q,
             f"📦 <b>{esc(p['title'])}</b>\n\n"
             f"💰 {money(p['price'])}\n"
-            f"📅 اعتبار: <b>{int(p['duration_days'] or 30)} روز</b>\n"
+            f"📅 اعتبار: <b>{fmt_days(p['duration_days'] or 30)}</b>\n"
             f"📝 {esc(p['description'])}\n"
             f"🚚 روش تحویل: <b>{'3X-UI خودکار' if plan_is_xui(p) else 'انبار کانفیگ'}</b>\n"
             + (
                 f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
-                f"📊 حجم: <b>{int(p['xui_traffic_gb'] or 0)} GB</b> • 📱 IP: <b>{int(p['xui_ip_limit'] or 0)}</b>\n"
+                f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b> • 📱 IP: <b>{int(p['xui_ip_limit'] or 0)}</b>\n"
                 if plan_is_xui(p) else f"⚡ موجودی: <b>{stock_count(pid)}</b>\n"
             )
             + f"📌 {'فعال ✅' if p['is_active'] else 'غیرفعال ⛔'}",

@@ -44,13 +44,16 @@ def test_inbound_ids() -> list[int]:
     return parse_inbound_ids(setting("test_xui_inbound_ids", ""))
 
 
-def test_traffic_gb() -> int:
-    return max(0, to_int(setting("test_xui_traffic_gb", "1")) or 0)
+def test_traffic_gb() -> float:
+    """Quota in GB; decimals allowed (0.5 = 500 MB, 0 = unlimited)."""
+    value = to_float(setting("test_xui_traffic_gb", "1"))
+    return max(0.0, value if value is not None else 0.0)
 
 
-def test_days() -> int:
-    days = to_int(setting("test_xui_days", "1"))
-    return days if days and days > 0 else 1
+def test_days() -> float:
+    """Duration in days; decimals allowed (0.5 = 12 hours)."""
+    days = to_float(setting("test_xui_days", "1"))
+    return days if days and days > 0 else 1.0
 
 
 def test_ip_limit() -> int:
@@ -78,9 +81,7 @@ def test_ready() -> tuple[bool, str]:
 def test_summary() -> str:
     """One-line description for the user-facing button/screen."""
     if test_is_xui():
-        gb = test_traffic_gb()
-        size = "نامحدود" if gb <= 0 else f"{gb} GB"
-        return f"{size} • {test_days()} روز"
+        return f"{fmt_gb(test_traffic_gb())} • {fmt_days(test_days())}"
     return "کانفیگ آماده"
 
 
@@ -107,7 +108,7 @@ async def issue_test(xui, uid: int, bot=None):
     # ---- 3x-ui mode ----
     inbound_ids = test_inbound_ids()
     email = f"test-{uid}"
-    total_bytes = test_traffic_gb() * 1024 ** 3
+    total_bytes = int(test_traffic_gb() * 1024 ** 3)
     expiry_ms = int((time.time() + test_days() * 86400) * 1000)
 
     try:

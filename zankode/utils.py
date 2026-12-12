@@ -119,6 +119,96 @@ def to_int(s: str) -> Optional[int]:
     except ValueError:
         return None
 
+def to_float(s) -> Optional[float]:
+    """Parse a decimal number, tolerating Persian digits, commas and spaces.
+
+    Used for quotas and durations that may be fractional (0.5 GB, 0.5 days).
+    """
+    s = normalize_digits(str(s))
+    s = s.replace(",", "").replace("٬", "").replace(" ", "").strip()
+    if not s:
+        return None
+    if not re.fullmatch(r"-?\d+(\.\d+)?", s):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_size_gb(text) -> Optional[float]:
+    """Parse a quota into GB, accepting unit suffixes.
+
+    "500M"/"500MB" -> 0.4883 GB (so it reads back as 500 MB)
+    "0.5G"/"0.5"/"2" -> GB as given. 0 means unlimited.
+    Binary units are used throughout (1 GB = 1024 MB), matching the panel.
+    """
+    raw = normalize_digits(str(text or "")).replace(",", "").replace("٬", "").replace(" ", "").strip().lower()
+    if not raw:
+        return None
+    mult = 1.0
+    for suffix, factor in (("mb", 1 / 1024), ("gb", 1.0), ("m", 1 / 1024), ("g", 1.0), ("t", 1024.0)):
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)]
+            mult = factor
+            break
+    value = to_float(raw)
+    if value is None or value < 0:
+        return None
+    return value * mult
+
+
+def parse_days(text) -> Optional[float]:
+    """Parse a duration into days, accepting hour suffixes.
+
+    "12h" -> 0.5, "30m" -> 0.0208, "0.5" -> 0.5, "2" -> 2.
+    """
+    raw = normalize_digits(str(text or "")).replace(" ", "").strip().lower()
+    if not raw:
+        return None
+    mult = 1.0
+    for suffix, factor in (("days", 1.0), ("day", 1.0), ("d", 1.0), ("hours", 1 / 24), ("hour", 1 / 24), ("h", 1 / 24), ("m", 1 / 1440)):
+        if raw.endswith(suffix):
+            raw = raw[: -len(suffix)]
+            mult = factor
+            break
+    value = to_float(raw)
+    if value is None or value < 0:
+        return None
+    return value * mult
+
+
+def fmt_gb(gb) -> str:
+    """Human-readable size: 0.5 GB -> '500 MB', 2 -> '2 GB', 0 -> unlimited."""
+    try:
+        value = float(gb or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0:
+        return "نامحدود"
+    if value < 1:
+        return f"{int(round(value * 1024))} MB"
+    if value == int(value):
+        return f"{int(value)} GB"
+    return f"{value:g} GB"
+
+
+def fmt_days(days) -> str:
+    """Human-readable duration: 0.5 -> '12 ساعت', 1 -> '1 روز', 1.5 -> '1.5 روز'."""
+    try:
+        value = float(days or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if value <= 0:
+        return "—"
+    if value < 1:
+        hours = value * 24
+        return f"{int(round(hours))} ساعت"
+    if value == int(value):
+        return f"{int(value)} روز"
+    return f"{value:g} روز"
+
+
 def brand() -> str:
     """Shop name for user-facing text; falls back to the upstream default."""
     try:

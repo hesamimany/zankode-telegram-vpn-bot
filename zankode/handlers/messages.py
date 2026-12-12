@@ -472,9 +472,13 @@ async def admin_action(update, context, a) -> bool:
         elif field == "desc":
             col, val = "description", m.text.strip()[:1000]
         elif field == "duration":
-            v = to_int(m.text)
-            if v is None or not (1 <= v <= 3650):
-                await m.reply_text("مدت اعتبار باید عددی بین ۱ تا ۳۶۵۰ روز باشد.")
+            v = parse_days(m.text)
+            if v is None or not (0 < v <= 3650):
+                await m.reply_text(
+                    "مدت اعتبار باید بین ۰ و ۳۶۵۰ روز باشد.\n"
+                    "اعشار و واحد ساعت مجاز است: <code>0.5</code> یا <code>12h</code>",
+                    parse_mode="HTML",
+                )
                 return True
             col, val = "duration_days", v
         elif field == "xui_inbounds":
@@ -484,9 +488,13 @@ async def admin_action(update, context, a) -> bool:
                 return True
             col, val = "xui_inbound_ids", ",".join(str(x) for x in ids)
         elif field == "xui_traffic":
-            v = to_int(m.text)
+            v = parse_size_gb(m.text)
             if v is None or not (0 <= v <= 1000000):
-                await m.reply_text("حجم باید عددی بین ۰ تا ۱,۰۰۰,۰۰۰ GB باشد؛ صفر یعنی نامحدود.")
+                await m.reply_text(
+                    "حجم باید بین ۰ تا ۱,۰۰۰,۰۰۰ GB باشد؛ صفر یعنی نامحدود.\n"
+                    "واحد مجاز است: <code>500M</code> یا <code>0.5</code> یا <code>2</code>",
+                    parse_mode="HTML",
+                )
                 return True
             col, val = "xui_traffic_gb", v
         elif field == "xui_ip":
@@ -777,11 +785,27 @@ async def admin_action(update, context, a) -> bool:
             return True
 
         if payload in {"test_xui_traffic_gb", "test_xui_days", "test_xui_ip_limit"}:
-            value = to_int(raw)
-            if value is None or value < 0 or (payload == "test_xui_days" and value < 1):
-                await m.reply_text("❌ یک عدد معتبر بفرست.")
-                return True
-            set_setting(payload, str(value))
+            if payload == "test_xui_ip_limit":
+                value = to_int(raw)
+                if value is None or value < 0:
+                    await m.reply_text("❌ یک عدد صحیح معتبر بفرست (۰ = بدون محدودیت).")
+                    return True
+                stored = str(value)
+            else:
+                if payload == "test_xui_traffic_gb":
+                    value = parse_size_gb(raw)
+                    hint = "مثال: <code>500M</code> یا <code>0.5</code> یا <code>2</code>"
+                else:
+                    value = parse_days(raw)
+                    hint = "مثال: <code>12h</code> یا <code>0.5</code> یا <code>30</code>"
+                if value is None or value < 0:
+                    await m.reply_text(f"❌ مقدار معتبر نیست.\n{hint}", parse_mode="HTML")
+                    return True
+                if payload == "test_xui_days" and value <= 0:
+                    await m.reply_text("❌ مدت باید بزرگ‌تر از صفر باشد (مثلاً <code>12h</code>).", parse_mode="HTML")
+                    return True
+                stored = ("%.10g" % value)   # keep exact fractions (500M -> 0.48828125 GB)
+            set_setting(payload, stored)
             clear_action(aid)
             audit(aid, "setting", payload)
             await m.reply_text(

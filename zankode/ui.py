@@ -261,7 +261,7 @@ def payment_text(o) -> str:
     return (
         f"✅ <b>سفارش #{o['id']} با موفقیت ثبت شد</b>\n\n"
         f"📦 سرویس انتخابی: {esc(o['plan_title'])}\n"
-        f"📅 مدت اعتبار: {int(o['duration_days'] or 30)} روز\n"
+        f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
         f"🧾 تاریخ ثبت سفارش: <b>{jalali_date(o['created_at'])}</b>\n"
         "⏳ اعتبار سرویس از زمان فعال‌سازی/تحویل شروع می‌شود.\n"
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"

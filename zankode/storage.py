@@ -292,6 +292,24 @@ def init_db():
         """)
 
         # Safe migrations for existing config_shop.db
+        # Fractional quotas/durations (0.5 GB, 0.5 days) need REAL, not INTEGER.
+        # SQLite keeps existing integer values intact through this change.
+        for _tbl, _col, _ddl in (
+            ("plans", "duration_days", "REAL NOT NULL DEFAULT 30"),
+            ("plans", "xui_traffic_gb", "REAL NOT NULL DEFAULT 0"),
+            ("orders", "duration_days", "REAL NOT NULL DEFAULT 30"),
+            ("orders", "xui_traffic_gb_snapshot", "REAL NOT NULL DEFAULT 0"),
+        ):
+            _rows = c.execute(f"PRAGMA table_info({_tbl})").fetchall()
+            _cur = {r["name"]: r["type"] for r in _rows}.get(_col)
+            if _cur and str(_cur).upper().startswith("INT"):
+                try:
+                    c.execute(f"ALTER TABLE {_tbl} ALTER COLUMN {_col} TYPE REAL")
+                except sqlite3.OperationalError:
+                    # SQLite without ALTER COLUMN support: values stay numeric,
+                    # SQLite is dynamically typed so REAL values still store fine.
+                    pass
+
         ensure_column(c, "test_claims", "client_email", "TEXT")
         ensure_column(c, "test_claims", "sub_id", "TEXT")
         ensure_column(c, "test_claims", "mode", "TEXT NOT NULL DEFAULT 'inventory'")
@@ -530,7 +548,8 @@ def init_db():
             pdt = parse_db_dt(row["created_at"])
             if not pdt:
                 continue
-            exp = parse_db_dt(row["expires_at"]) or (pdt + timedelta(days=max(1, int(row["duration_days"] or 30))))
+            _days = float(row["duration_days"] or 30)
+            exp = parse_db_dt(row["expires_at"]) or (pdt + timedelta(days=max(0.5, _days)))
             c.execute(
                 "UPDATE orders SET purchased_at=?,service_activated_at=COALESCE(service_activated_at,?),"
                 "expires_at=COALESCE(expires_at,?),time_source=COALESCE(time_source,?) WHERE id=?",
@@ -1825,7 +1844,7 @@ def order_xui_inbound_ids(o) -> list[int]:
 
 def order_xui_traffic_gb(o) -> int:
     try:
-        return max(0, int(o["xui_traffic_gb_snapshot"] or 0))
+        return max(0.0, float(o["xui_traffic_gb_snapshot"] or 0))
     except (TypeError, ValueError, KeyError, IndexError):
         return 0
 
@@ -1999,7 +2018,7 @@ def create_order(
     n = now()
     mode = str(plan["provision_mode"] or "inventory").strip().lower()
     inbounds = str(plan["xui_inbound_ids"] or "")
-    traffic = max(0, int(plan["xui_traffic_gb"] or 0))
+    traffic = max(0.0, float(plan["xui_traffic_gb"] or 0))
     ip_limit = max(0, int(plan["xui_ip_limit"] or 0))
     root_id: Optional[int] = None
     owner_uid: Optional[int] = None if is_gift else int(uid)

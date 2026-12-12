@@ -369,7 +369,7 @@ async def render_stock_plan(q, pid: int):
             f"🔌 <b>{esc(p['title'])}</b>\n\n"
             "این پلن از انبار دستی استفاده نمی‌کند و سرویس را مستقیم در 3X-UI می‌سازد.\n"
             f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
-            f"📊 حجم: <b>{int(p['xui_traffic_gb'] or 0)} GB</b>\n"
+            f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
             f"📱 IP Limit: <b>{int(p['xui_ip_limit'] or 0)}</b>",
             InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔌 مرکز 3X-UI", callback_data="a:xui")],

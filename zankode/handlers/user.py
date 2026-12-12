@@ -499,7 +499,7 @@ async def user_callback(q, context, data: str):
             q,
             f"💎 <b>{esc(p['title'])}</b>\n\n"
             f"💰 قیمت: <b>{money(p['price'])}</b>\n"
-            f"📅 اعتبار: <b>{int(p['duration_days'] or 30)} روز</b>\n"
+            f"📅 اعتبار: <b>{fmt_days(p['duration_days'] or 30)}</b>\n"
             f"📝 {esc(p['description'])}\n"
             f"⚡ تحویل: {'فوری بعد از تأیید' if instant else 'پس از تأیید ادمین'}",
             InlineKeyboardMarkup([
