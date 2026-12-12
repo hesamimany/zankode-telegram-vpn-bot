@@ -177,5 +177,31 @@ class SuffixedProvisioningTests(unittest.TestCase):
         self.assertIn("500 MB", summary)
         self.assertIn("12 ساعت", summary)
 
+
+
+class SqliteAffinityTests(unittest.TestCase):
+    """Fractions must survive in the existing INTEGER-declared columns."""
+
+    def test_real_survives_integer_affinity(self):
+        import sqlite3
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, days INTEGER NOT NULL DEFAULT 30)")
+        c.execute("INSERT INTO t(id,days) VALUES(1,30)")
+        c.execute("UPDATE t SET days=? WHERE id=1", (0.5,))
+        row = c.execute("SELECT days, typeof(days) AS ty FROM t WHERE id=1").fetchone()
+        self.assertEqual(row["days"], 0.5)
+        self.assertEqual(row["ty"], "real", "0.5 must be stored as REAL, not truncated")
+
+    def test_integers_stay_integers(self):
+        import sqlite3
+        c = sqlite3.connect(":memory:")
+        c.row_factory = sqlite3.Row
+        c.execute("CREATE TABLE t(days INTEGER)")
+        c.execute("INSERT INTO t(days) VALUES(?)", (30.0,))
+        row = c.execute("SELECT days, typeof(days) AS ty FROM t").fetchone()
+        self.assertEqual(row["days"], 30)
+        self.assertEqual(row["ty"], "integer")
+
 if __name__ == "__main__":
     unittest.main()

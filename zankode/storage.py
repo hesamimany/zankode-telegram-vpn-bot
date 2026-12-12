@@ -292,23 +292,14 @@ def init_db():
         """)
 
         # Safe migrations for existing config_shop.db
-        # Fractional quotas/durations (0.5 GB, 0.5 days) need REAL, not INTEGER.
-        # SQLite keeps existing integer values intact through this change.
-        for _tbl, _col, _ddl in (
-            ("plans", "duration_days", "REAL NOT NULL DEFAULT 30"),
-            ("plans", "xui_traffic_gb", "REAL NOT NULL DEFAULT 0"),
-            ("orders", "duration_days", "REAL NOT NULL DEFAULT 30"),
-            ("orders", "xui_traffic_gb_snapshot", "REAL NOT NULL DEFAULT 0"),
-        ):
-            _rows = c.execute(f"PRAGMA table_info({_tbl})").fetchall()
-            _cur = {r["name"]: r["type"] for r in _rows}.get(_col)
-            if _cur and str(_cur).upper().startswith("INT"):
-                try:
-                    c.execute(f"ALTER TABLE {_tbl} ALTER COLUMN {_col} TYPE REAL")
-                except sqlite3.OperationalError:
-                    # SQLite without ALTER COLUMN support: values stay numeric,
-                    # SQLite is dynamically typed so REAL values still store fine.
-                    pass
+        # Fractional quotas and durations (0.5 GB, 0.5 days) are stored as REAL.
+        #
+        # No schema change is needed: these columns are declared INTEGER, but
+        # SQLite's type affinity keeps a value that cannot be losslessly
+        # converted to an integer as REAL, so 0.5 persists alongside existing
+        # whole numbers. (SQLite has no ALTER COLUMN TYPE; a table rebuild would
+        # be the only way to change the declaration, which is not worth it.)
+        # tests/test_decimals.py::SqliteAffinityTests proves this holds.
 
         ensure_column(c, "test_claims", "client_email", "TEXT")
         ensure_column(c, "test_claims", "sub_id", "TEXT")

@@ -15,8 +15,8 @@ that mirrors how paid plans already work.
 | `test_enabled` | on/off | master switch |
 | `test_mode` | `inventory` / `xui` | delivery method |
 | `test_xui_inbound_ids` | `2,3` | inbounds used in `xui` mode |
-| `test_xui_traffic_gb` | integer, `0` = unlimited | real quota |
-| `test_xui_days` | integer ≥ 1 | real expiry |
+| `test_xui_traffic_gb` | number or `500M`, `0` = unlimited | real quota |
+| `test_xui_days` | number or `12h`, > 0 | real expiry |
 | `test_xui_ip_limit` | integer, `0` = no limit | concurrent IPs |
 
 - **`inventory`** (default) keeps upstream behaviour: pop a config from stock.
@@ -61,3 +61,30 @@ Implementation notes:
 parsing, readiness gating for both modes, the 3x-ui provisioning path (asserting
 the real byte quota is passed), the failure path, client row mapping and paging,
 and the 64-byte callback limit.
+
+
+## Fractions and units
+
+Quotas and durations accept decimals and unit suffixes, so a 12-hour / 500 MB
+test is expressible directly:
+
+| Input | Meaning | Displays as |
+|---|---|---|
+| `500M`, `500MB` | 500 MB (0.48828125 GB) | `500 MB` |
+| `0.5` | 0.5 GB | `512 MB` |
+| `2`, `2G` | 2 GB | `2 GB` |
+| `12h` | 0.5 days | `12 ساعت` |
+| `0.5` (days) | 12 hours | `12 ساعت` |
+| `6h` | 0.25 days | `6 ساعت` |
+
+Units are binary throughout (1 GB = 1024 MB), matching the panel — which is why
+`0.5` GB reads back as `512 MB` while `500M` reads back as `500 MB`.
+
+`parse_size_gb()` / `parse_days()` do the parsing; `fmt_gb()` / `fmt_days()` do
+the display. Settings are stored with `%.10g` so a suffixed entry round-trips
+exactly (a plain `%g` lost 269 bytes on 500 MB).
+
+Storage note: `plans.duration_days`, `plans.xui_traffic_gb` and the matching
+order snapshot columns are declared INTEGER, but SQLite's type affinity keeps
+non-integral values as REAL, so fractions persist without a schema change.
+`tests/test_decimals.py::SqliteAffinityTests` asserts this.
