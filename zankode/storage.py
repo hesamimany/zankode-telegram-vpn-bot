@@ -3,6 +3,8 @@
 
 from .config import *
 from .utils import *
+from . import db as _dbmod
+from .db import Row, connect, is_postgres
 
 
 class _ManagedSQLiteConnection(sqlite3.Connection):
@@ -15,9 +17,11 @@ class _ManagedSQLiteConnection(sqlite3.Connection):
             self.close()
 
 
-def db() -> sqlite3.Connection:
-    c = sqlite3.connect(DB_PATH, timeout=20, factory=_ManagedSQLiteConnection)
-    c.row_factory = sqlite3.Row
+def db():
+    """Open a connection on the configured backend (SQLite by default)."""
+    if is_postgres():
+        return connect(DB_PATH)
+    c = _dbmod.connect_sqlite(DB_PATH, factory=_ManagedSQLiteConnection, timeout=20)
     c.execute("PRAGMA foreign_keys=ON")
     c.execute("PRAGMA busy_timeout=20000")
     c.execute("PRAGMA synchronous=FULL")
@@ -25,8 +29,15 @@ def db() -> sqlite3.Connection:
     c.execute("PRAGMA temp_store=MEMORY")
     return c
 
-def ensure_column(c: sqlite3.Connection, table: str, column: str, ddl: str):
-    cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+def ensure_column(c, table: str, column: str, ddl: str):
+    """Add a column when missing, on either backend."""
+    if hasattr(c, "table_columns"):
+        cols = set(c.table_columns(table))
+    else:
+        try:
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+        except Exception:
+            cols = set()
     if column not in cols:
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
@@ -60,7 +71,7 @@ def _migrate_test_claims_nullable(c: sqlite3.Connection) -> None:
             mode TEXT NOT NULL DEFAULT 'inventory',
             FOREIGN KEY(user_id) REFERENCES users(user_id)
         );
-        INSERT OR IGNORE INTO test_claims_new
+        INSERT INTO test_claims_new
             (user_id, inventory_id, config_text, claimed_at, client_email, sub_id, mode)
         SELECT user_id, inventory_id, config_text, claimed_at,
                %s, %s, %s
@@ -76,14 +87,45 @@ def _migrate_test_claims_nullable(c: sqlite3.Connection) -> None:
     ))
 
 
+def _run_migrations_postgres() -> None:
+    """Backend-specific upgrades for PostgreSQL.
+
+    init_db() already runs dialect-aware ``ensure_column`` calls, which covers
+    added columns. The statements below cover the cases SQLite expresses
+    differently (AUTOINCREMENT -> identity, nullable inventory_id).
+    """
+    with connect(DB_PATH) as c:
+        cols = c.table_columns("test_claims")
+        if cols.get("inventory_id", {}).get("notnull"):
+            try:
+                c.execute("ALTER TABLE test_claims ALTER COLUMN inventory_id DROP NOT NULL")
+            except Exception as exc:      # pragma: no cover - depends on state
+                log.warning("could not drop NOT NULL on test_claims.inventory_id: %s", exc)
+
+
+def _insert_returning_id(c, sql: str, params=()) -> int:
+    """INSERT returning the new row id, on either backend.
+
+    SQLite exposes cursor.lastrowid; Postgres needs RETURNING id.
+    """
+    if hasattr(c, "insert_returning_id"):
+        return int(c.insert_returning_id(sql, params))
+    cur = c.execute(sql, params)
+    return int(cur.lastrowid)
+
+
 def init_db():
-    # Table rebuilds must run outside a transaction (see the helper).
-    _c = sqlite3.connect(DB_PATH, timeout=20)
-    _c.row_factory = sqlite3.Row
-    try:
-        _migrate_test_claims_nullable(_c)
-    finally:
-        _c.close()
+    # Schema upgrades run before the main transaction. Each engine has its own
+    # path: SQLite cannot alter columns in place, Postgres can.
+    if is_postgres():
+        _run_migrations_postgres()
+    else:
+        _c = sqlite3.connect(DB_PATH, timeout=20)
+        _c.row_factory = sqlite3.Row
+        try:
+            _migrate_test_claims_nullable(_c)
+        finally:
+            _c.close()
 
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")
@@ -252,11 +294,11 @@ def init_db():
         );
         CREATE TABLE IF NOT EXISTS test_claims(
             user_id INTEGER PRIMARY KEY,
-            inventory_id INTEGER NOT NULL,
+            -- nullable: 3x-ui-mode claims have no inventory row
+            inventory_id INTEGER REFERENCES test_inventory(id),
             config_text TEXT NOT NULL,
             claimed_at TEXT NOT NULL,
-            FOREIGN KEY(user_id) REFERENCES users(user_id),
-            FOREIGN KEY(inventory_id) REFERENCES test_inventory(id)
+            FOREIGN KEY(user_id) REFERENCES users(user_id)
         );
         CREATE TABLE IF NOT EXISTS user_notes(
             user_id INTEGER PRIMARY KEY,
@@ -422,7 +464,7 @@ def init_db():
         )
 
         for k, v in DEFAULTS.items():
-            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+            c.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING", (k, v))
         c.execute(
             "UPDATE settings SET value='Zankode VPN' "
             "WHERE key='shop_name' AND value IN ('⚡ فروشگاه کانفیگ','ZabKode VPN')"
@@ -475,7 +517,8 @@ def init_db():
                 "xui_ip_limit_snapshot=COALESCE((SELECT xui_ip_limit FROM plans WHERE plans.id=orders.plan_id),1)"
             )
             c.execute(
-                "INSERT OR REPLACE INTO settings(key,value) VALUES('migration_v221_order_snapshots','1')"
+                "INSERT INTO settings(key,value) VALUES('migration_v221_order_snapshots','1') "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
             )
 
         # Build a stable root for every service.  Renewal orders remain financial
@@ -853,11 +896,11 @@ def change_wallet(
 def create_wallet_topup(uid: int, amount: int) -> int:
     n = now()
     with db() as c:
-        cur = c.execute(
+        return _insert_returning_id(
+            c,
             "INSERT INTO wallet_topups(user_id,amount,status,created_at,updated_at) VALUES(?,?, 'awaiting_receipt', ?, ?)",
             (uid, int(amount), n, n)
         )
-        return int(cur.lastrowid)
 
 def open_wallet_topup(uid: int):
     with db() as c:
@@ -1528,9 +1571,13 @@ def record_test_claim_xui(uid: int, *, email: str, sub_id: str, config_text: str
     """Record a 3x-ui-mode test claim. inventory_id is 0 for this mode."""
     with db() as c:
         c.execute(
-            "INSERT OR REPLACE INTO test_claims"
+            "INSERT INTO test_claims"
             "(user_id,inventory_id,config_text,claimed_at,client_email,sub_id,mode) "
-            "VALUES(?,?,?,?,?,?,?)",
+            "VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET "
+            "inventory_id=excluded.inventory_id, config_text=excluded.config_text, "
+            "claimed_at=excluded.claimed_at, client_email=excluded.client_email, "
+            "sub_id=excluded.sub_id, mode=excluded.mode",
             (uid, None, config_text, now(), email, sub_id, "xui"),
         )
 
@@ -1921,7 +1968,7 @@ def _activation_window_in_tx(c: sqlite3.Connection, o, *, owner_uid: Optional[in
         return activation, expiry
 
     activation = (activation_dt or iran_now()).replace(microsecond=0)
-    duration = max(1, int(o["duration_days"] or 30))
+    duration = max(0.5, float(o["duration_days"] or 30))
     root_id = int(o["service_root_order_id"] or o["id"])
     base = activation
     if int(o["renew_parent_order_id"] or 0) and root_id != int(o["id"]):
@@ -2059,7 +2106,7 @@ def create_order(
     `purchase_dt` is accepted for backward call compatibility but is not used as a
     service start timestamp.
     """
-    duration = max(1, int(plan["duration_days"] or 30))
+    duration = max(0.5, float(plan["duration_days"] or 30))
     n = now()
     mode = str(plan["provision_mode"] or "inventory").strip().lower()
     inbounds = str(plan["xui_inbound_ids"] or "")
@@ -2084,7 +2131,8 @@ def create_order(
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
-        cur = c.execute("""
+        oid = _insert_returning_id(
+            c,"""
             INSERT INTO orders(
                 user_id,plan_id,plan_title,base_amount,discount_amount,final_amount,
                 status,created_at,updated_at,duration_days,purchased_at,service_activated_at,expires_at,
@@ -2097,8 +2145,9 @@ def create_order(
             AWAIT_RECEIPT, n, n, duration, None, None, None,
             None, renew_parent_order_id, root_id, owner_uid,
             mode, inbounds, traffic, ip_limit, 1 if is_gift else 0
-        ))
-        oid = int(cur.lastrowid)
+        )
+        )
+
         if root_id is None:
             root_id = oid
             c.execute("UPDATE orders SET service_root_order_id=? WHERE id=?", (oid, oid))
@@ -2713,10 +2762,11 @@ def create_ticket(uid: int) -> int:
         if r:
             return int(r["id"])
         n = now()
-        return int(c.execute(
+        return _insert_returning_id(
+            c,
             "INSERT INTO tickets(user_id,status,created_at,updated_at) VALUES(?,'open',?,?)",
-            (uid, n, n)
-        ).lastrowid)
+            (uid, n, n),
+        )
 
 def get_ticket(tid: int):
     with db() as c:

@@ -1,0 +1,209 @@
+# -*- coding: utf-8 -*-
+"""Run the suite against PostgreSQL, proving the dialect layer really works.
+
+These tests are skipped unless ``TEST_POSTGRES_DSN`` is set, so the default
+SQLite run is unaffected. Point it at a scratch database, e.g.::
+
+    TEST_POSTGRES_DSN=postgresql://xui:pw@host:5432/zk_test python -m pytest tests
+
+Each test truncates every table afterwards, so the database can be reused.
+"""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from zankode import db as dbmod
+from zankode import storage
+
+DSN = os.environ.get("TEST_POSTGRES_DSN", "").strip()
+
+
+def _pg_available() -> bool:
+    if not DSN:
+        return False
+    try:
+        import psycopg            # noqa: F401
+    except ImportError:
+        return False
+    try:
+        conn = dbmod.connect_postgres(DSN)
+    except Exception:
+        return False
+    conn.close()
+    return True
+
+
+PG = _pg_available()
+
+class _FakeUser:
+    """Minimal stand-in for telegram.User, which is what upsert_user expects."""
+
+    def __init__(self, uid, username, full_name):
+        self.id = uid
+        self.username = username
+        self.full_name = full_name
+        self.first_name = full_name
+        self.last_name = ""
+
+
+def _user(uid, username, full_name):
+    return _FakeUser(uid, username, full_name)
+
+
+
+
+@unittest.skipUnless(PG, "TEST_POSTGRES_DSN not set or psycopg/database unavailable")
+class PostgresBackendTests(unittest.TestCase):
+    """The schema and the hot write paths must work on PostgreSQL."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._old_backend = os.environ.get("DB_BACKEND")
+        cls._old_dsn = os.environ.get("DB_DSN")
+        cls._old_path = storage.DB_PATH
+        os.environ["DB_BACKEND"] = "postgres"
+        os.environ["DB_DSN"] = DSN
+        # DB_PATH stays a Path because maintenance helpers touch it as a file;
+        # the postgres branch reads DB_DSN instead.
+        cls._tmpdir = tempfile.TemporaryDirectory()
+        storage.DB_PATH = Path(cls._tmpdir.name) / "unused.db"
+        storage.init_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        os.environ["DB_BACKEND"] = cls._old_backend or "sqlite"
+        if cls._old_dsn is None:
+            os.environ.pop("DB_DSN", None)
+        else:
+            os.environ["DB_DSN"] = cls._old_dsn
+        storage.DB_PATH = cls._old_path
+        cls._tmpdir.cleanup()
+        if cls._old_backend:
+            os.environ["DB_BACKEND"] = cls._old_backend
+        else:
+            os.environ.pop("DB_BACKEND", None)
+
+    def tearDown(self):
+        # leave the scratch DB clean for the next test
+        with storage.db() as c:
+            tables = [
+                "test_claims", "test_inventory", "test_reviews", "user_notes",
+                "wallet_transactions", "wallet_topups", "gift_codes",
+                "xui_services", "referral_commissions", "referral_rewards",
+                "referrals", "stock_alerts", "audit", "actions", "tickets",
+                "orders", "coupon_uses", "coupons", "inventory", "plans",
+                "settings", "users",
+            ]
+            for t in tables:
+                try:
+                    c.execute(f"DELETE FROM {t}")
+                except Exception:
+                    pass
+
+    def test_backend_is_postgres(self):
+        self.assertTrue(dbmod.is_postgres())
+
+    def test_schema_created_on_postgres(self):
+        with storage.db() as c:
+            cols = c.table_columns("users")
+        self.assertIn("user_id", cols)
+        with storage.db() as c:
+            cols = c.table_columns("orders")
+        self.assertIn("plan_title", cols)
+
+    def test_identity_columns_are_usable(self):
+        """AUTOINCREMENT -> identity: inserting and reading id back must work."""
+        storage.upsert_user(_user(8001, "pg_user", "PG Tester"))
+        self.assertIsNotNone(storage.get_user(8001))
+        plan = {
+            "id": 1, "title": "t", "price": 1000, "duration_days": 30,
+            "provision_mode": "inventory", "xui_inbound_ids": "",
+            "xui_traffic_gb": 0, "xui_ip_limit": 1,
+        }
+        oid = storage.create_order(uid=8001, plan=plan)
+        self.assertIsInstance(oid, int)
+        self.assertGreater(oid, 0)
+        order = storage.get_order(oid)
+        self.assertEqual(order["plan_title"], "t")
+
+    def test_settings_upsert_is_portable(self):
+        storage.set_setting("pg_probe", "one")
+        storage.set_setting("pg_probe", "two")
+        self.assertEqual(storage.setting("pg_probe"), "two")
+
+    def test_table_columns_reports_types(self):
+        with storage.db() as c:
+            cols = c.table_columns("test_claims")
+        self.assertIn("inventory_id", cols)
+        self.assertFalse(cols["inventory_id"]["notnull"],
+                         "inventory_id must be nullable for xui-mode claims")
+
+    def test_xui_mode_test_claim_inserts(self):
+        """The exact case that failed on SQLite: NULL inventory_id."""
+        storage.upsert_user(_user(8002, "claimer", "Claimer"))
+        storage.record_test_claim_xui(
+            8002, email="test-8002", sub_id="sub", config_text="cfg")
+        claim = storage.get_test_claim(8002)
+        self.assertIsNotNone(claim)
+        self.assertEqual(claim["mode"], "xui")
+        self.assertIsNone(claim["inventory_id"])
+
+    def test_inventory_claim_still_works(self):
+        storage.upsert_user(_user(8003, "inv_claimer", "Inv"))
+        storage.add_test_stock(["cfgA", "cfgB"])
+        got = storage.pop_test_stock_for_user(8003)
+        self.assertEqual(got, "cfgA")
+
+    def test_row_supports_name_and_index(self):
+        storage.upsert_user(_user(8004, "rowy", "Rowy"))
+        with storage.db() as c:
+            row = c.execute("SELECT user_id, full_name FROM users WHERE user_id=?",
+                            (8004,)).fetchone()
+        self.assertEqual(row["user_id"], 8004)
+        self.assertEqual(row[0], 8004)
+        self.assertEqual(row.get("missing", "d"), "d")
+
+    def test_fractional_values_survive(self):  # noqa: D401
+        storage.upsert_user(_user(8005, "frac", "Frac"))
+        plan = {
+            "id": 1, "title": "t", "price": 1000, "duration_days": 0.5,
+            "provision_mode": "inventory", "xui_inbound_ids": "",
+            "xui_traffic_gb": 0.48828125, "xui_ip_limit": 1,
+        }
+        plan["xui_traffic_gb"] = 0.48828125
+        oid = storage.create_order(uid=8005, plan=plan)
+        order = storage.get_order(oid)
+        self.assertAlmostEqual(float(order["duration_days"]), 0.5,
+                               msg=f"duration actually stored: {order['duration_days']!r}")
+        snap = order["xui_traffic_gb_snapshot"]
+        self.assertAlmostEqual(float(snap), 0.48828125,
+                               msg=f"traffic snapshot actually stored: {snap!r}")
+
+
+class SqlTranslationUnitTests(unittest.TestCase):
+    """Pure functions, no database needed."""
+
+    def test_placeholders_outside_quotes_only(self):
+        self.assertEqual(dbmod.to_pg_sql("SELECT ?"), "SELECT %s")
+        self.assertEqual(dbmod.to_pg_sql("SELECT '?'"), "SELECT '?'")
+        self.assertEqual(dbmod.to_pg_sql("SELECT 'it''s ?' , ?"), "SELECT 'it''s ?' , %s")
+
+    def test_begin_immediate(self):
+        self.assertEqual(dbmod.to_pg_sql("BEGIN IMMEDIATE"), "BEGIN")
+
+    def test_autoincrement(self):
+        out = dbmod.to_pg_sql("id INTEGER PRIMARY KEY AUTOINCREMENT")
+        self.assertIn("IDENTITY", out)
+        self.assertNotIn("AUTOINCREMENT", out)
+
+    def test_script_split_respects_quotes(self):
+        parts = dbmod.to_pg_sql and dbmod._split_statements(
+            "CREATE TABLE a(x); INSERT INTO a VALUES('x;y'); SELECT 1")
+        self.assertEqual(len(parts), 3)
+        self.assertIn("'x;y'", parts[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
