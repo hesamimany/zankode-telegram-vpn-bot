@@ -1,0 +1,124 @@
+# Gateway edge: 3x-ui + payment-gateway decoy + Zankode storefront bot.
+#
+# Deployed by Dokploy from this repository (compose source = github).
+# XUI_DB_PASSWORD is supplied by Dokploy's compose environment, NOT committed here.
+# Zankode's image is built by .github/workflows/publish-image.yml on push to main.
+#
+services:
+  xui:
+    image: ghcr.io/mhsanaei/3x-ui:latest
+    restart: unless-stopped
+    environment:
+      XUI_DB_TYPE: postgres
+      XUI_DB_DSN: "postgres://xui:${XUI_DB_PASSWORD}@postgres-copy-cross-platform-alarm-4q7aqn:5432/xui?sslmode=disable"
+      XUI_DB_MAX_OPEN_CONNS: "10"
+      XUI_DB_MAX_IDLE_CONNS: "5"
+      XUI_SKIP_HSTS: "true"
+      XUI_PORT: "2053"
+      XUI_LOG_LEVEL: info
+      NODE_TOKEN_ENCRYPTION: required
+      XUI_NODE_TOKEN_KEY_FILE: /etc/xui-keys/node_token_key.json
+    volumes:
+      - xui-data:/etc/x-ui
+      - xui-logs:/var/log/x-ui
+      - /opt/gateway/xui-keys:/etc/xui-keys:ro
+    networks:
+      - dokploy-network
+    deploy:
+      replicas: 1
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=dokploy-network
+        - traefik.http.routers.gw-xhttp.rule=Host(`pay.happypaste.ir`) && PathPrefix(`/api/v2/payments/stream`)
+        - traefik.http.routers.gw-xhttp.entrypoints=websecure
+        - traefik.http.routers.gw-xhttp.tls=true
+        - traefik.http.routers.gw-xhttp.tls.certresolver=letsencrypt
+        - traefik.http.routers.gw-xhttp.priority=100
+        - traefik.http.routers.gw-xhttp.service=gw-xhttp-svc
+        - traefik.http.services.gw-xhttp-svc.loadbalancer.server.port=2087
+        - traefik.http.routers.gw-ws.rule=Host(`pay.happypaste.ir`) && PathPrefix(`/api/v2/payments/notify`)
+        - traefik.http.routers.gw-ws.entrypoints=websecure
+        - traefik.http.routers.gw-ws.tls=true
+        - traefik.http.routers.gw-ws.tls.certresolver=letsencrypt
+        - traefik.http.routers.gw-ws.priority=100
+        - traefik.http.routers.gw-ws.service=gw-ws-svc
+        - traefik.http.services.gw-ws-svc.loadbalancer.server.port=2088
+        - traefik.http.routers.gw-sub.rule=Host(`pay.happypaste.ir`) && PathPrefix(`/api/v2/payments/sessions`)
+        - traefik.http.routers.gw-sub.entrypoints=websecure
+        - traefik.http.routers.gw-sub.tls=true
+        - traefik.http.routers.gw-sub.tls.certresolver=letsencrypt
+        - traefik.http.routers.gw-sub.priority=100
+        - traefik.http.routers.gw-sub.service=gw-sub-svc
+        - traefik.http.services.gw-sub-svc.loadbalancer.server.port=2096
+        - traefik.http.routers.gw-panel.rule=Host(`pay.happypaste.ir`) && PathPrefix(`/merchant/console`)
+        - traefik.http.routers.gw-panel.entrypoints=websecure
+        - traefik.http.routers.gw-panel.tls=true
+        - traefik.http.routers.gw-panel.tls.certresolver=letsencrypt
+        - traefik.http.routers.gw-panel.priority=200
+        - traefik.http.routers.gw-panel.service=gw-panel-svc
+        - traefik.http.services.gw-panel-svc.loadbalancer.server.port=2053
+        - traefik.http.middlewares.gw-nostore.headers.customresponseheaders.Cache-Control=no-store, no-cache, must-revalidate
+        - traefik.http.middlewares.gw-nostore.headers.customresponseheaders.Pragma=no-cache
+        - traefik.http.middlewares.gw-gate.forwardAuth.address=http://compose-index-redundant-hard-drive-adxkg1_decoy:8080/_gate
+        - traefik.http.middlewares.gw-gate.forwardAuth.forwardBody=true
+        - traefik.http.middlewares.gw-gate.forwardAuth.trustForwardHeader=true
+        - traefik.http.routers.gw-panel.middlewares=gw-gate,gw-nostore
+
+  decoy:
+    image: python:3.12-alpine
+    restart: unless-stopped
+    command: ["python", "/app/app.py"]
+    environment:
+      PORT: "8080"
+      PANEL_PATH: "/merchant/console"
+      GATE_SECRET: "cc263115ebe7415ac2bb3123884cbec35575c2fd55e8b75d"
+      GATE_USER: "merchant"
+      GATE_PASS: "TqCQEW1QnbAKqb"
+    volumes:
+      - /opt/gateway/decoy/app.py:/app/app.py:ro
+    networks:
+      - dokploy-network
+    deploy:
+      replicas: 1
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=dokploy-network
+        - traefik.http.routers.gw-decoy.rule=Host(`pay.happypaste.ir`)
+        - traefik.http.routers.gw-decoy.entrypoints=websecure
+        - traefik.http.routers.gw-decoy.tls=true
+        - traefik.http.routers.gw-decoy.tls.certresolver=letsencrypt
+        - traefik.http.routers.gw-decoy.priority=1
+        - traefik.http.routers.gw-decoy.service=gw-decoy-svc
+        - traefik.http.services.gw-decoy-svc.loadbalancer.server.port=8080
+        - traefik.http.routers.gw-decoy-http.rule=Host(`pay.happypaste.ir`)
+        - traefik.http.routers.gw-decoy-http.entrypoints=web
+        - traefik.http.routers.gw-decoy-http.priority=1
+        - traefik.http.routers.gw-decoy-http.service=gw-decoy-svc
+
+
+  zankode:
+    image: ghcr.io/hesamimany/zankode-telegram-vpn-bot:latest
+    restart: unless-stopped
+    command:
+      - sh
+      - -c
+      - set -a; . /run/secrets/zankode.env; set +a; exec python main.py
+    volumes:
+      - zankode-data:/data
+      - /opt/gateway/zankode.env:/run/secrets/zankode.env:ro
+    networks:
+      - dokploy-network
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 320M
+
+volumes:
+  xui-data:
+  xui-logs:
+  zankode-data:
+
+networks:
+  dokploy-network:
+    external: true
