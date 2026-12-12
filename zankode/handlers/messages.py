@@ -8,6 +8,7 @@ from ..storage import *
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
+from ..forcejoin import invalidate, parse_channel
 from .admin_views import *
 from .admin_views import _config_preview, _broadcast_lock
 from .admin import reject
@@ -728,6 +729,7 @@ async def admin_action(update, context, a) -> bool:
             "shop_name", "card_number", "card_holder", "support_username", "welcome_text",
             "unpaid_order_expiry_hours", "test_low_stock_threshold",
             "lost_customer_days", "vip_min_purchases",
+            "force_join_channel",
         }
         if payload not in allowed:
             clear_action(aid)
@@ -748,6 +750,31 @@ async def admin_action(update, context, a) -> bool:
                 await m.reply_text("یک عدد معتبر بین ۱ تا ۳۶۵۰ بفرست.")
                 return True
             raw = str(value)
+
+        if payload == "force_join_channel":
+            # Accepts @name, name, t.me/name or a numeric -100... channel id.
+            raw = parse_channel(raw)
+            if raw:
+                try:
+                    await context.bot.get_chat(raw)
+                except TelegramError as exc:
+                    log.warning("force-join channel probe failed for %r: %s", raw, exc)
+                    await m.reply_text(
+                        "❌ کانال پیدا نشد یا ربات به آن دسترسی ندارد.\n"
+                        "آیدی یا لینک درست را بفرست (ربات باید ادمین کانال باشد)."
+                    )
+                    return True
+            set_setting("force_join_channel", raw)
+            invalidate()
+            clear_action(aid)
+            audit(aid, "setting", "force_join_channel")
+            await m.reply_text(
+                "✅ کانال ذخیره شد.\n\n"
+                "برای اینکه بررسی عضویت کار کند، ربات باید <b>ادمین کانال</b> باشد.",
+                parse_mode="HTML",
+                reply_markup=admin_kb(),
+            )
+            return True
 
         if payload == "test_low_stock_threshold":
             value = to_int(raw)

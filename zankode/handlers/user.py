@@ -6,9 +6,25 @@ from ..utils import *
 from ..storage import *
 from ..ui import *
 from ..services import *
+from ..forcejoin import (
+    JOIN_CALLBACK, invalidate, is_member, join_keyboard, join_prompt_text,
+)
 
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
+
+    if data == JOIN_CALLBACK:
+        # Re-check with a fresh API call, then either let them in or repeat the prompt.
+        invalidate(uid)
+        if await is_member(context.bot, uid, use_cache=False):
+            await edit(
+                q,
+                f"✅ عضویت تأیید شد.\n\n🌐 <b>{esc(setting('shop_name'))}</b>\n\nیکی از گزینه‌ها رو انتخاب کن:",
+                main_kb(uid),
+            )
+        else:
+            await edit(q, join_prompt_text(), join_keyboard())
+        return
 
     if data == "u:home":
         clear_action(uid)

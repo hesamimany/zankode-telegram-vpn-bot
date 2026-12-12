@@ -8,6 +8,7 @@ from .utils import *
 from .storage import *
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
+from .forcejoin import force_join_enabled, is_member, require_join
 
 async def notify_referral_qualified(
     context: ContextTypes.DEFAULT_TYPE,
@@ -359,6 +360,10 @@ async def access_ok(update: Update) -> bool:
     if setting_on("maintenance"):
         if update.effective_message:
             await update.effective_message.reply_text("🛠 ربات موقتاً در حالت تعمیرات است.")
+        return False
+    # Forced channel join: last gate, so admins/blocked/maintenance keep priority.
+    if force_join_enabled() and not await is_member(update.get_bot(), u.id):
+        await require_join(update.get_bot(), u.id, reply=update.effective_message)
         return False
     return True
 

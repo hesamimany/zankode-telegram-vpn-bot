@@ -7,6 +7,7 @@ from ..storage import *
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
+from ..forcejoin import invalidate
 from .admin_views import *
 
 async def admin_callback(q, context, data: str):
@@ -1085,9 +1086,14 @@ async def admin_callback(q, context, data: str):
         if k == "maint":
             set_setting("maintenance", "0" if setting_on("maintenance") else "1")
             await render_settings(q); return
+        if k == "jointoggle":
+            set_setting("force_join_enabled", "0" if setting_on("force_join_enabled") else "1")
+            invalidate()
+            await render_settings(q); return
         mapping = {
             "shop":"shop_name", "card":"card_number", "holder":"card_holder",
             "support":"support_username", "welcome":"welcome_text",
+            "joinchannel":"force_join_channel",
             "unpaidhours":"unpaid_order_expiry_hours",
             "testlow":"test_low_stock_threshold",
             "lostdays":"lost_customer_days",
@@ -1100,10 +1106,16 @@ async def admin_callback(q, context, data: str):
                 "testlow": "🚨 وقتی موجودی تست به چند عدد رسید هشدار بدهم؟",
                 "lostdays": "💤 مشتری بعد از چند روز بدون خرید، از‌دست‌رفته حساب شود؟",
                 "vipmin": "👑 حداقل چند خرید موفق برای سطح VIP؟",
+                "joinchannel": (
+                    "📣 آیدی یا لینک کانال را بفرست.\n"
+                    "مثال: <code>@mychannel</code> یا <code>https://t.me/mychannel</code>\n\n"
+                    "⚠️ ربات باید <b>ادمین کانال</b> باشد تا بررسی عضویت کار کند."
+                ),
             }
             await context.bot.send_message(
                 ADMIN_USER_ID,
-                prompts.get(k, "⚙️ مقدار جدید رو بفرست.")
+                prompts.get(k, "⚙️ مقدار جدید رو بفرست."),
+                parse_mode="HTML",
             )
         return
 

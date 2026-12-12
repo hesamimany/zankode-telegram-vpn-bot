@@ -6,6 +6,7 @@ from ..utils import is_admin
 from ..storage import blocked, setting_on, upsert_user
 from ..ui import rate_limit
 from ..services import answer
+from ..forcejoin import JOIN_CALLBACK, force_join_enabled, is_member, require_join
 from .user import user_callback
 from .admin import admin_callback
 
@@ -33,8 +34,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if blocked(q.from_user.id):
         await answer(q, "⛔ دسترسی شما مسدود شده.", True)
         return
+    # The forced-join prompt must stay reachable before the join gate itself,
+    # otherwise a non-member can never press "I joined".
+    if data == JOIN_CALLBACK:
+        await answer(q)
+        await user_callback(q, context, data)
+        return
     if setting_on("maintenance") and not is_admin(q.from_user.id):
         await answer(q, "🛠 حالت تعمیرات فعاله.", True)
+        return
+    if force_join_enabled() and not await is_member(context.bot, q.from_user.id):
+        await require_join(context.bot, q.from_user.id, reply=q.message)
         return
 
     await answer(q)

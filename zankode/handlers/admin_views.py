@@ -974,7 +974,9 @@ async def render_settings(q):
         f"⚡ تحویل خودکار: {'روشن ✅' if setting_on('auto_delivery') else 'خاموش ⛔'}\n"
         f"🛠 تعمیرات: {'روشن ⛔' if setting_on('maintenance') else 'خاموش ✅'}\n"
         f"♻️ لغو سفارش بدون فیش: <b>{unpaid_text}</b>\n"
-        f"🚨 حد هشدار موجودی تست: <b>{test_low if test_low is not None else 3}</b>",
+        f"🚨 حد هشدار موجودی تست: <b>{test_low if test_low is not None else 3}</b>\n"
+        f"📣 عضویت اجباری کانال: {'روشن ✅' if setting_on('force_join_enabled') else 'خاموش ⛔'}"
+        + (f" • <code>{esc(setting('force_join_channel'))}</code>" if setting('force_join_channel') else ""),
         InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("🏪 نام فروشگاه", callback_data="a:set:shop"),
@@ -996,6 +998,10 @@ async def render_settings(q):
             [
                 InlineKeyboardButton("💤 روز مشتری ازدست‌رفته", callback_data="a:set:lostdays"),
                 InlineKeyboardButton("👑 حد VIP", callback_data="a:set:vipmin"),
+            ],
+            [
+                InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:set:jointoggle"),
+                InlineKeyboardButton("🔗 کانال", callback_data="a:set:joinchannel"),
             ],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 اکانت تست 50MB", callback_data="a:teststock")],

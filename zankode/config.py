@@ -65,6 +65,8 @@ DEFAULTS = {
     "wallet_min_topup": "50000",
     "referral_commission_percent": "10",
     "referral_buyer_bonus": "10000",
+    "force_join_enabled": "0",
+    "force_join_channel": "",
     "user_icon_shop": "",
     "user_icon_account": "",
     "user_icon_services": "",
@@ -82,6 +84,9 @@ DEFAULTS = {
 # If IDs are unavailable, the bot safely falls back to Unicode emoji.
 # Example format: "5368324170671202286" (use your own valid ID).
 CUSTOM_EMOJI_SHOP_ID = "5312016608254762256"
+
+# How long a channel-membership result is trusted before re-checking Telegram.
+FORCE_JOIN_CACHE_SECONDS = 60
 CUSTOM_EMOJI_ACCOUNT_ID = "5312486108309757006"
 CUSTOM_EMOJI_SERVICE_ID = "5309958691854754293"
 CUSTOM_EMOJI_ORDERS_ID = "5373251851074415873"

@@ -1,0 +1,22 @@
+# runtime data and secrets
+*.db
+*.db-*
+*.sqlite
+.env
+*.env
+!.env.example
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# tooling
+.git/
+.github/
+tests/
+docs/
+assets/
+.pytest_cache/
