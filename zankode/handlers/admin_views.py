@@ -369,7 +369,7 @@ async def render_stock_plan(q, pid: int):
             f"🔌 <b>{esc(p['title'])}</b>\n\n"
             "این پلن از انبار دستی استفاده نمی‌کند و سرویس را مستقیم در 3X-UI می‌سازد.\n"
             f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
-            f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
+            f"📊 حجم: <b>{ltr(fmt_gb(p['xui_traffic_gb']))}</b>\n"
             f"📱 IP Limit: <b>{int(p['xui_ip_limit'] or 0)}</b>",
             InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔌 مرکز 3X-UI", callback_data="a:xui")],
@@ -467,7 +467,7 @@ async def render_test_items(q, page: int):
     if not items:
         await edit(
             q,
-            "🧪 <b>کانفیگ‌های تست 50MB</b>\n\n📭 فعلاً موجودی تست نداریم.",
+            "🧪 <b>کانفیگ‌های تست</b>\n\n📭 فعلاً موجودی تست نداریم.",
             InlineKeyboardMarkup([
                 [InlineKeyboardButton("➕ افزودن کانفیگ تست", callback_data="a:teststock:add")],
                 [InlineKeyboardButton("↩️ مدیریت تست", callback_data="a:teststock")],
@@ -1001,7 +1001,7 @@ async def render_settings(q):
             [InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:fj")],
             [InlineKeyboardButton("🧪 اکانت تست", callback_data="a:test")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
-            [InlineKeyboardButton("🧪 اکانت تست 50MB", callback_data="a:teststock")],
+            [InlineKeyboardButton("🧪 موجودی کانفیگ تست", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
         ])
     )
@@ -1055,7 +1055,7 @@ async def render_test_settings(q):
         mode_block = (
             "🚚 روش تحویل: <b>3X-UI خودکار</b>\n"
             f"🛰 Inbound IDs: <code>{esc(','.join(str(i) for i in inb) or '—')}</code>\n"
-            f"📊 حجم: <b>{'نامحدود' if gb <= 0 else str(gb) + ' GB'}</b>\n"
+            f"📊 حجم: <b>{ltr(fmt_gb(gb))}</b>\n"
             f"📅 مدت: <b>{test_days()} روز</b>\n"
             f"📱 IP Limit: <b>{test_ip_limit()}</b>"
         )

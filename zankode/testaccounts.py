@@ -81,7 +81,7 @@ def test_ready() -> tuple[bool, str]:
 def test_summary() -> str:
     """One-line description for the user-facing button/screen."""
     if test_is_xui():
-        return f"{fmt_gb(test_traffic_gb())} • {fmt_days(test_days())}"
+        return f"{ltr(fmt_gb(test_traffic_gb()))} • {fmt_days(test_days())}"
     return "کانفیگ آماده"
 
 
@@ -122,10 +122,33 @@ async def issue_test(xui, uid: int, bot=None):
             comment="free test account",
         )
     except Exception as exc:                    # XUIError and transport errors
+        # A previous attempt may have created the panel client but failed to
+        # record the claim (e.g. a local write error). Reuse it instead of
+        # leaving the user with a dead test and an unrecoverable state.
         log.warning("test provisioning failed for %s: %s", uid, exc)
-        return False, f"provision_failed:{str(exc)[:120]}"
+        existing = None
+        try:
+            existing = await xui.get_client_optional(email)
+        except Exception:
+            existing = None
+        if not existing:
+            return False, f"provision_failed:{str(exc)[:120]}"
+        try:
+            await xui.update_client(
+                email,
+                totalGB=total_bytes,
+                expiryTime=expiry_ms,
+                limitIp=test_ip_limit(),
+                enable=True,
+            )
+        except Exception as exc2:
+            log.warning("could not repair existing test client %s: %s", email, exc2)
+            return False, f"provision_failed:{str(exc2)[:120]}"
+        provisioned = existing
 
     sub_id = str(getattr(provisioned, "sub_id", "") or "")
+    if not sub_id and isinstance(provisioned, dict):
+        sub_id = str((provisioned.get("client") or {}).get("subId") or "")
     try:
         credential = await xui.delivery_credential(sub_id, email)
     except Exception as exc:

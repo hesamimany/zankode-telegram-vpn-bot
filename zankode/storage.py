@@ -30,7 +30,61 @@ def ensure_column(c: sqlite3.Connection, table: str, column: str, ddl: str):
     if column not in cols:
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
+def _migrate_test_claims_nullable(c: sqlite3.Connection) -> None:
+    """Allow xui-mode test claims, which have no inventory row.
+
+    The original schema declares inventory_id NOT NULL with a FK to
+    test_inventory, so a 3x-ui-mode claim (inventory_id 0/NULL) violates it.
+    SQLite cannot drop NOT NULL or a FK in place, so rebuild the table.
+
+    Runs with foreign_keys=OFF on purpose: the rebuild temporarily drops the
+    rows the FK would otherwise protect, and PRAGMA foreign_keys is a no-op
+    inside a transaction, so this must be called before one starts.
+    """
+    cols = {r["name"]: r for r in c.execute("PRAGMA table_info(test_claims)").fetchall()}
+    if not cols or not cols.get("inventory_id"):
+        return
+    if not cols["inventory_id"]["notnull"]:
+        return                                  # already migrated
+
+    c.executescript("""
+        PRAGMA foreign_keys=OFF;
+        BEGIN;
+        CREATE TABLE IF NOT EXISTS test_claims_new(
+            user_id INTEGER PRIMARY KEY,
+            inventory_id INTEGER,
+            config_text TEXT NOT NULL,
+            claimed_at TEXT NOT NULL,
+            client_email TEXT,
+            sub_id TEXT,
+            mode TEXT NOT NULL DEFAULT 'inventory',
+            FOREIGN KEY(user_id) REFERENCES users(user_id)
+        );
+        INSERT OR IGNORE INTO test_claims_new
+            (user_id, inventory_id, config_text, claimed_at, client_email, sub_id, mode)
+        SELECT user_id, inventory_id, config_text, claimed_at,
+               %s, %s, %s
+        FROM test_claims;
+        DROP TABLE test_claims;
+        ALTER TABLE test_claims_new RENAME TO test_claims;
+        COMMIT;
+        PRAGMA foreign_keys=ON;
+    """ % (
+        "client_email" if "client_email" in cols else "NULL",
+        "sub_id" if "sub_id" in cols else "NULL",
+        "COALESCE(mode,'inventory')" if "mode" in cols else "'inventory'",
+    ))
+
+
 def init_db():
+    # Table rebuilds must run outside a transaction (see the helper).
+    _c = sqlite3.connect(DB_PATH, timeout=20)
+    _c.row_factory = sqlite3.Row
+    try:
+        _migrate_test_claims_nullable(_c)
+    finally:
+        _c.close()
+
     with db() as c:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript("""
@@ -1477,7 +1531,7 @@ def record_test_claim_xui(uid: int, *, email: str, sub_id: str, config_text: str
             "INSERT OR REPLACE INTO test_claims"
             "(user_id,inventory_id,config_text,claimed_at,client_email,sub_id,mode) "
             "VALUES(?,?,?,?,?,?,?)",
-            (uid, 0, config_text, now(), email, sub_id, "xui"),
+            (uid, None, config_text, now(), email, sub_id, "xui"),
         )
 
 
@@ -1683,7 +1737,7 @@ def search_config_records(term: str, limit: int = 20) -> list[dict[str, Any]]:
                 "user_id": r["claimed_by"],
                 "full_name": r["full_name"],
                 "username": r["username"],
-                "plan_title": "Test 50MB",
+                "plan_title": "Test",
             })
 
     return results[:limit]

@@ -119,6 +119,21 @@ def to_int(s: str) -> Optional[int]:
     except ValueError:
         return None
 
+LRI = "\u2066"   # LEFT-TO-RIGHT ISOLATE
+PDI = "\u2069"   # POP DIRECTIONAL ISOLATE
+
+
+def ltr(text) -> str:
+    """Wrap a mixed-direction fragment so it renders in order inside RTL text.
+
+    Persian text is RTL, but "500 MB" / "12:30" / IPs are LTR. Without an
+    isolate the bidi algorithm reorders them against the surrounding words and
+    a label like "(500 MB • 12 ساعت)" displays as garbage. Telegram renders the
+    isolate correctly and it is invisible in plain text.
+    """
+    return f"{LRI}{text}{PDI}"
+
+
 def to_float(s) -> Optional[float]:
     """Parse a decimal number, tolerating Persian digits, commas and spaces.
 

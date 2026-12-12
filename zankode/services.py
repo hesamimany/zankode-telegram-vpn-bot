@@ -217,7 +217,7 @@ async def check_test_low_stock(bot):
                 ADMIN_USER_ID,
                 premium_html(
                     "🚨 <b>هشدار موجودی تست</b>\n\n"
-                    f"🧪 موجودی تست 50MB: <b>{level}</b>\n"
+                    f"🧪 موجودی کانفیگ تست: <b>{ltr(level)}</b>\n"
                     f"📌 حد هشدار: <b>{threshold}</b>"
                 ),
                 parse_mode="HTML",

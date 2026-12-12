@@ -203,5 +203,40 @@ class SqliteAffinityTests(unittest.TestCase):
         self.assertEqual(row["days"], 30)
         self.assertEqual(row["ty"], "integer")
 
+
+
+class BidiIsolationTests(unittest.TestCase):
+    """Mixed Latin/digit fragments must be isolated so RTL rendering keeps order."""
+
+    def test_ltr_wraps_with_isolate(self):
+        from zankode.utils import ltr, LRI, PDI
+        out = ltr("500 MB")
+        self.assertTrue(out.startswith(LRI) and out.endswith(PDI))
+        self.assertIn("500 MB", out)
+
+    def test_summary_isolates_the_quota(self):
+        from zankode.utils import LRI
+        with patch.object(ta, "setting", side_effect=lambda k, d="": {
+            "test_mode": "xui",
+            "test_xui_traffic_gb": "%.10g" % parse_size_gb("500M"),
+            "test_xui_days": "%.10g" % parse_days("12h"),
+        }.get(k, d)):
+            summary = ta.test_summary()
+        self.assertIn(LRI, summary, "the '500 MB' fragment must be isolated")
+        self.assertIn("500 MB", summary)
+        self.assertIn("12", summary)
+
+    def test_client_line_isolates_usage(self):
+        from zankode.utils import LRI
+        from zankode import xuimanage as xm
+        row = xm.client_row_summary({"email": "a", "totalGB": 1024**3, "usedTraffic": 0})
+        self.assertIn(LRI, xm.client_line(row))
+
+    def test_client_detail_isolates_ip(self):
+        from zankode.utils import LRI
+        from zankode import xuimanage as xm
+        row = xm.client_row_summary({"email": "a", "totalGB": 0, "limitIp": 3})
+        self.assertIn(LRI, xm.client_detail_text(row))
+
 if __name__ == "__main__":
     unittest.main()

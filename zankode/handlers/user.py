@@ -177,7 +177,7 @@ async def user_callback(q, context, data: str):
         if old_claim:
             await edit(
                 q,
-                "🧪 <b>اکانت تست 50MB شما</b>\n\n"
+                f"🧪 <b>اکانت تست شما ({ltr(test_summary())})</b>\n\n"
                 "تست قبلاً برای این حساب صادر شده است:\n\n"
                 f"<code>{esc(old_claim['config_text'])}</code>\n\n"
                 "🔒 هر حساب تلگرام فقط یک بار تست دریافت می‌کند.",

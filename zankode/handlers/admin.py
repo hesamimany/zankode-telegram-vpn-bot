@@ -494,7 +494,7 @@ async def admin_callback(q, context, data: str):
             f"🚚 روش تحویل: <b>{'3X-UI خودکار' if plan_is_xui(p) else 'انبار کانفیگ'}</b>\n"
             + (
                 f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
-                f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b> • 📱 IP: <b>{int(p['xui_ip_limit'] or 0)}</b>\n"
+                f"📊 حجم: <b>{ltr(fmt_gb(p['xui_traffic_gb']))}</b> • 📱 IP: <b>{ltr(int(p['xui_ip_limit'] or 0))}</b>\n"
                 if plan_is_xui(p) else f"⚡ موجودی: <b>{stock_count(pid)}</b>\n"
             )
             + f"📌 {'فعال ✅' if p['is_active'] else 'غیرفعال ⛔'}",
@@ -991,7 +991,7 @@ async def admin_callback(q, context, data: str):
                 uid,
                 premium_html(
                     "✅ <b>اکانت تست شما توسط ادمین تأیید شد.</b>\n\n"
-                    "🔐 کانفیگ تست 50MB:\n"
+                    "🔐 کانفیگ تست:\n"
                     f"<code>{esc(config)}</code>"
                 ),
                 parse_mode="HTML",
@@ -1087,12 +1087,12 @@ async def admin_callback(q, context, data: str):
 
         await edit(
             q,
-            "🧪 <b>مدیریت اکانت تست 50MB</b>\n\n"
+            "🧪 <b>مدیریت موجودی کانفیگ تست</b>\n\n"
             f"📦 موجودی آزاد: <b>{count}</b>\n"
             f"✅ تست صادرشده: <b>{claimed}</b>\n"
             f"🛡 در انتظار تأیید: <b>{reviews_n}</b>\n"
             "🔒 هر Telegram ID فقط یک تست می‌گیرد.\n\n"
-            "محدودیت واقعی 50MB باید روی خود کانفیگ در پنل VPN اعمال شده باشد.",
+            "برای اعمال محدودیت واقعی، حالت تحویل تست را روی 3X-UI بگذار.",
             InlineKeyboardMarkup([
                 [InlineKeyboardButton(
                     "👁 مشاهده کانفیگ‌های تست",
@@ -1144,7 +1144,7 @@ async def admin_callback(q, context, data: str):
         set_action(aid, "test_stock_add")
         await context.bot.send_message(
             ADMIN_USER_ID,
-            "🧪 کانفیگ‌های تست 50MB را بفرست.\n"
+            "🧪 کانفیگ‌های تست را بفرست.\n"
             "هر کانفیگ در یک خط جدا باشد.\n\n"
             "ربات فقط تحویل می‌دهد؛ محدودیت 50MB باید روی خود کانفیگ اعمال شده باشد."
         )

@@ -69,9 +69,9 @@ async def fetch_clients(xui: XUIClient, page: int = 1) -> tuple[list[dict], bool
 def client_line(row: dict) -> str:
     dot = "🟢" if row["enable"] else "🔴"
     if row["total"] > 0:
-        quota = f"{_fmt_bytes(row['used'])} / {_fmt_bytes(row['total'])}"
+        quota = ltr(f"{_fmt_bytes(row['used'])} / {_fmt_bytes(row['total'])}")
     else:
-        quota = f"{_fmt_bytes(row['used'])} / نامحدود"
+        quota = f"{ltr(_fmt_bytes(row['used']))} / نامحدود"
     return (
         f"{dot} <b>{esc(row['email'])}</b>\n"
         f"   └ {quota} • {_fmt_expiry(row['expiry_ms'])}"
@@ -82,16 +82,16 @@ def client_detail_text(row: dict) -> str:
     state = "فعال ✅" if row["enable"] else "غیرفعال ⛔"
     if row["total"] > 0:
         remaining = _fmt_bytes(row["remaining"])
-        quota = f"{_fmt_bytes(row['used'])} از {_fmt_bytes(row['total'])} (باقی: {remaining})"
+        quota = f"{ltr(_fmt_bytes(row['used']))} از {ltr(_fmt_bytes(row['total']))} (باقی: {ltr(remaining)})"
     else:
-        quota = f"{_fmt_bytes(row['used'])} از نامحدود"
-    ip = "بدون محدودیت" if row["limit_ip"] == 0 else str(row["limit_ip"])
-    inb = ", ".join(str(i) for i in row["inbound_ids"]) or "—"
+        quota = f"{ltr(_fmt_bytes(row['used']))} از نامحدود"
+    ip = "بدون محدودیت" if row["limit_ip"] == 0 else ltr(row["limit_ip"])
+    inb = ltr(", ".join(str(i) for i in row["inbound_ids"]) or "—")
     return premium_html(
         f"👤 <b>{esc(row['email'])}</b>\n\n"
         f"وضعیت: {state}\n"
         f"📊 مصرف: {quota}\n"
-        f"📅 انقضا: {_fmt_expiry(row['expiry_ms'])}\n"
+        f"📅 انقضا: {ltr(_fmt_expiry(row['expiry_ms']))}\n"
         f"📱 IP Limit: {ip}\n"
         f"🛰 Inbound: <code>{esc(inb)}</code>\n"
         f"🔑 SubId: <code>{esc(row['sub_id'] or '—')}</code>"
