@@ -119,6 +119,15 @@ def to_int(s: str) -> Optional[int]:
     except ValueError:
         return None
 
+def brand() -> str:
+    """Shop name for user-facing text; falls back to the upstream default."""
+    try:
+        from .storage import setting
+        return (setting("shop_name", "") or "").strip() or "Zankode VPN"
+    except Exception:
+        return "Zankode VPN"
+
+
 def is_admin(uid: Optional[int]) -> bool:
     return bool(uid and ADMIN_USER_ID and int(uid) == int(ADMIN_USER_ID))
 

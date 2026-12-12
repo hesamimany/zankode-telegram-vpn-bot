@@ -1078,6 +1078,10 @@ async def admin_callback(q, context, data: str):
         await render_settings(q)
         return
 
+    if data == "a:fj":
+        await render_force_join(q)
+        return
+
     if data.startswith("a:set:"):
         k = data.rsplit(":",1)[1]
         if k == "auto":
@@ -1089,7 +1093,7 @@ async def admin_callback(q, context, data: str):
         if k == "jointoggle":
             set_setting("force_join_enabled", "0" if setting_on("force_join_enabled") else "1")
             invalidate()
-            await render_settings(q); return
+            await render_force_join(q); return
         if k == "joincheck":
             rows = await validate_channels(context.bot)
             await edit(q, validate_report(rows), InlineKeyboardMarkup([

@@ -792,7 +792,10 @@ async def admin_action(update, context, a) -> bool:
                 + "\n".join(f"• <code>{esc(c)}</code>" for c in entries)
                 + "\n\nبرای اطمینان، «🩺 بررسی کانال‌ها» را بزن.",
                 parse_mode="HTML",
-                reply_markup=admin_kb(),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📣 صفحه‌ی عضویت اجباری", callback_data="a:fj")],
+                    [InlineKeyboardButton("🩺 بررسی کانال‌ها", callback_data="a:set:joincheck")],
+                ]),
             )
             return True
 

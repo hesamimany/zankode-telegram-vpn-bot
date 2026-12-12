@@ -233,6 +233,40 @@ def validate_report(rows: list[dict]) -> str:
     return premium_html("\n".join(lines))
 
 
+async def on_chat_member_update(update, context) -> None:
+    """Real-time cache invalidation from Telegram `chat_member` updates.
+
+    Without this, a user who leaves the channel keeps a cached "member" result
+    until the TTL expires. The bot is an administrator in every gated channel,
+    so Telegram delivers join/leave events and we can drop the entry at once.
+    """
+    cmu = getattr(update, "chat_member", None)
+    if cmu is None:
+        return
+    # Telegram usernames are case-insensitive, and the stored setting keeps
+    # whatever case the operator typed, so compare lowercased.
+    channels = {c.lower() for c in force_join_channels()}
+    chat = getattr(cmu, "chat", None)
+    if channels and chat is not None:
+        identifiers = set()
+        username = getattr(chat, "username", None)
+        if username:
+            identifiers.add("@" + str(username).lower())
+        if getattr(chat, "id", None) is not None:
+            identifiers.add(str(chat.id))
+        if not (identifiers & channels):
+            return
+
+    user = getattr(cmu, "new_chat_member", None)
+    if user is None:
+        user = getattr(cmu, "from_user", None)
+    uid = getattr(getattr(user, "user", None), "id", None)
+    if uid is None:
+        uid = getattr(user, "id", None)
+    if uid is not None:
+        invalidate(int(uid))
+
+
 def join_keyboard(channels: list[str] | None = None):
     channels = channels if channels is not None else force_join_channels()
     rows = []

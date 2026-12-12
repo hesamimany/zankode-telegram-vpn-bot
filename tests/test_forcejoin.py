@@ -270,5 +270,67 @@ class ValidateChannelsTests(unittest.TestCase):
         self.assertIn("تنظیم نشده", forcejoin.validate_report([]))
 
 
+class ChatMemberUpdateTests(unittest.TestCase):
+    """Telegram pushes join/leave events; the cache must drop the user at once."""
+
+    def setUp(self):
+        forcejoin.invalidate()
+
+    def _update(self, chat_username, chat_id, user_id):
+        cmu = MagicMock()
+        chat = MagicMock()
+        chat.username = chat_username
+        chat.id = chat_id
+        cmu.chat = chat
+        new_member = MagicMock()
+        new_member.user.id = user_id
+        cmu.new_chat_member = new_member
+        up = MagicMock()
+        up.chat_member = cmu
+        return up
+
+    def test_leave_clears_cache_immediately(self):
+        import asyncio
+        forcejoin._member_cache[42] = (True, 1e12)      # pretend cached as member
+        up = self._update("fum_v2ray", -1001931522450, 42)
+        with patch.object(forcejoin, "force_join_channels", return_value=["@Fum_V2Ray"]):
+            asyncio.run(forcejoin.on_chat_member_update(up, MagicMock()))
+        self.assertNotIn(42, forcejoin._member_cache)
+
+    def test_ignores_unrelated_chat(self):
+        import asyncio
+        forcejoin._member_cache[43] = (True, 1e12)
+        up = self._update("someotherchannel", -100999, 43)
+        with patch.object(forcejoin, "force_join_channels", return_value=["@Fum_V2Ray"]):
+            asyncio.run(forcejoin.on_chat_member_update(up, MagicMock()))
+        self.assertIn(43, forcejoin._member_cache, "unrelated channel must not invalidate")
+
+    def test_matches_by_numeric_id(self):
+        import asyncio
+        forcejoin._member_cache[44] = (True, 1e12)
+        up = self._update(None, -1001931522450, 44)
+        with patch.object(forcejoin, "force_join_channels", return_value=["-1001931522450"]):
+            asyncio.run(forcejoin.on_chat_member_update(up, MagicMock()))
+        self.assertNotIn(44, forcejoin._member_cache)
+
+    def test_noop_without_chat_member(self):
+        import asyncio
+        up = MagicMock()
+        up.chat_member = None
+        asyncio.run(forcejoin.on_chat_member_update(up, MagicMock()))
+
+
+class BrandTests(unittest.TestCase):
+    def test_brand_uses_shop_name(self):
+        from zankode.utils import brand
+        with patch("zankode.storage.setting", return_value="HappyGig VPN"):
+            self.assertEqual(brand(), "HappyGig VPN")
+
+    def test_brand_falls_back_when_empty(self):
+        from zankode.utils import brand
+        with patch("zankode.storage.setting", return_value=""):
+            self.assertEqual(brand(), "Zankode VPN")
+
+
 if __name__ == "__main__":
     unittest.main()

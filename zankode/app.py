@@ -9,6 +9,7 @@ from .storage import (
     recover_incomplete_gift_redemptions, setting,
 )
 from .services import operations_watch_loop
+from .forcejoin import on_chat_member_update
 from .handlers.commands import (
     start, cmd_account, cmd_emoji, cmd_ref, cmd_id, cmd_admin, cmd_cancel, cmd_backup,
 )
@@ -180,6 +181,9 @@ def main():
 
     app.add_handler(CallbackQueryHandler(callbacks))
 
+    # Real-time join/leave events for the forced-join gate (bot must be channel admin).
+    app.add_handler(ChatMemberHandler(on_chat_member_update, ChatMemberHandler.CHAT_MEMBER))
+
     # Receipt photos must be handled before generic messages.
     app.add_handler(MessageHandler(filters.PHOTO, receipt_photo), group=0)
 
@@ -194,5 +198,5 @@ def main():
     log.info("Starting polling...")
     app.run_polling(
         drop_pending_updates=False,
-        allowed_updates=["message", "callback_query"],
+        allowed_updates=["message", "callback_query", "chat_member"],
     )

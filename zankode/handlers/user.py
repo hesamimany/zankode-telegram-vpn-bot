@@ -42,7 +42,7 @@ async def user_callback(q, context, data: str):
         bal = wallet_balance(uid)
         txs = wallet_transactions(uid, 8)
         lines = [
-            "💳 <b>حساب Zankode VPN</b>",
+            f"💳 <b>حساب {esc(brand())}</b>",
             f"\n💰 موجودی فعلی: <b>{money(bal)}</b>",
         ]
         if txs:
@@ -139,7 +139,7 @@ async def user_callback(q, context, data: str):
     if data == "u:vip":
         await edit(
             q,
-            "👑 <b>باشگاه مشتریان Zankode VPN</b>\n\n" + vip_progress_text(uid) +
+            f"👑 <b>باشگاه مشتریان {esc(brand())}</b>\n\n" + vip_progress_text(uid) +
             "\n\nسطح‌بندی بر اساس خریدهای موفق شماست. ادمین می‌تواند برای VIPها پیام‌ها، کمپین‌ها و مزایای اختصاصی اجرا کند.",
             InlineKeyboardMarkup([
                 [user_button("🛒 خرید سرویس", callback_data="u:plans", style="success")],
@@ -152,7 +152,7 @@ async def user_callback(q, context, data: str):
         set_action(uid, "gift_redeem")
         await edit(
             q,
-            "🎁 <b>دریافت هدیه</b>\n\nکد هدیه Zankode VPN را ارسال کن.",
+            f"🎁 <b>دریافت هدیه</b>\n\nکد هدیه {esc(brand())} را ارسال کن.",
             InlineKeyboardMarkup([[user_button("❌ انصراف", callback_data="u:cancel", style="danger")]])
         )
         return
@@ -395,14 +395,14 @@ async def user_callback(q, context, data: str):
             + quote(ref_link, safe="")
             + "&text="
             + quote(
-                f"با لینک من بیا Zankode VPN؛ بعد از اولین خرید {buyer_bonus:,} تومان هدیه کیف پول می‌گیری 👇",
+                f"با لینک من بیا {esc(brand())}؛ بعد از اولین خرید {buyer_bonus:,} تومان هدیه کیف پول می‌گیری 👇",
                 safe=""
             )
         )
 
         text_ref = (
             "🎁 <b>رفیقات رو دعوت کن، کیف پولت شارژ می‌شه</b>\n\n"
-            f"هر رفیقی که با لینک اختصاصی تو وارد Zankode VPN بشه و خرید موفق انجام بده، "
+            f"هر رفیقی که با لینک اختصاصی تو وارد {esc(brand())} بشه و خرید موفق انجام بده، "
             f"<b>{percent}٪ مبلغ خریدش</b> مستقیم به کیف پول تو اضافه می‌شه. 💳\n\n"
             f"🎉 خود رفیقت هم روی <b>اولین خرید موفق</b> "
             f"<b>{money(buyer_bonus)}</b> هدیه داخل کیف پولش می‌گیره.\n\n"
@@ -429,7 +429,7 @@ async def user_callback(q, context, data: str):
     if data == "u:refclaim":
         await edit(
             q,
-            "🎁 <b>سیستم دعوت Zankode VPN تغییر کرده</b>\n\n"
+            f"🎁 <b>سیستم دعوت {esc(brand())} تغییر کرده</b>\n\n"
             "از این به بعد جایزه دعوت به‌صورت خودکار داخل کیف پول واریز می‌شود؛ "
             "نیازی به دریافت کد جایزه نیست.",
             InlineKeyboardMarkup([

@@ -67,7 +67,7 @@ async def notify_referral_qualified(
             await context.bot.send_message(
                 reward["referred_uid"],
                 premium_html(
-                    "🎁 <b>هدیه اولین خرید Zankode VPN</b>\n\n"
+                    f"🎁 <b>هدیه اولین خرید {esc(brand())}</b>\n\n"
                     f"چون با لینک دعوت دوستت وارد شدی و اولین خریدت رو انجام دادی، "
                     f"<b>{money(reward['buyer_bonus'])}</b> به کیف پولت اضافه شد.\n"
                     f"💳 موجودی جدید: <b>{money(reward['buyer_balance'])}</b>"
@@ -737,7 +737,7 @@ async def _ensure_xui_for_order(xui: XUIClient, o, *, owner_uid: int):
         expiry_ms=target_ms,
         limit_ip=ip_limit,
         tg_id=owner_uid,
-        comment=f"Zankode VPN service #{root_id} | order #{oid} | {o['plan_title']}",
+        comment=f"{brand()} service #{root_id} | order #{oid} | {o['plan_title']}",
         flow=os.getenv("XUI_DEFAULT_FLOW", "").strip(),
     )
     upsert_xui_service(

@@ -23,8 +23,8 @@ from typing import Any, Optional
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes,
-    MessageHandler, filters
+    Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
+    ContextTypes, MessageHandler, filters
 )
 
 # ======================== Core configuration ========================

@@ -28,13 +28,15 @@ warning is logged so the operator can notice.
 
 ## Configuration
 
-Admin panel → **⚙️ تنظیمات فروشگاه**:
+Admin panel → **⚙️ تنظیمات فروشگاه → 📣 عضویت اجباری** (a dedicated page; all
+force-join controls live there):
 
 | Button | Setting | Notes |
 |---|---|---|
 | 📣 عضویت اجباری | `force_join_enabled` | toggle |
 | 🔗 کانال‌ها | `force_join_channel` | one or more entries separated by `,` `;` or newline; each may be `@name`, `name`, `t.me/name`, a link, or a numeric `-100…` id (max 10) |
 | 🩺 بررسی کانال‌ها | — | runs the health check below |
+| ✅/⛔ روشن/خاموش | `force_join_enabled` | same toggle, on the feature page |
 
 Accepted forms are normalised by `forcejoin.parse_channel()`. On save the
 channel is probed with `getChat`, so a typo is rejected immediately.
@@ -43,6 +45,22 @@ channel is probed with `getChat`, so a typo is rejected immediately.
 returns `chat not found` for the membership lookup. For a private channel this
 is mandatory; a public channel also needs the bot to at least be able to read
 membership, which admin rights guarantee.
+
+## Real-time leave detection
+
+The bot is an administrator in each gated channel, so Telegram delivers
+`chat_member` updates. `forcejoin.on_chat_member_update()` consumes them and
+drops the cached result for that user the moment they join or leave — so a user
+who leaves is blocked on their next action, not after the cache TTL.
+
+This requires two things, both wired in `app.py`:
+
+- `allowed_updates` includes `"chat_member"`;
+- a `ChatMemberHandler(..., ChatMemberHandler.CHAT_MEMBER)` is registered.
+
+Without the bot being an admin in the channel Telegram sends no events, and the
+cache TTL (60 s) is the only thing that catches a departure. The health check
+below tells you whether the bot is admin.
 
 ## Channel health check
 

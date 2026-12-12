@@ -365,7 +365,7 @@ def account_text(tg_user) -> str:
 def invoice_text(o) -> str:
     invoice_id = f"ZK-{str(o['purchased_at'] or o['created_at'])[:10].replace('-', '')}-{o['id']}"
     return (
-        "🧾 <b>فاکتور دیجیتال Zankode VPN</b>\n\n"
+        f"🧾 <b>فاکتور دیجیتال {esc(brand())}</b>\n\n"
         f"شماره فاکتور: <code>{invoice_id}</code>\n"
         f"شماره سفارش: <code>#{o['id']}</code>\n"
         f"📦 سرویس: <b>{esc(o['plan_title'])}</b>\n"

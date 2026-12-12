@@ -975,8 +975,7 @@ async def render_settings(q):
         f"🛠 تعمیرات: {'روشن ⛔' if setting_on('maintenance') else 'خاموش ✅'}\n"
         f"♻️ لغو سفارش بدون فیش: <b>{unpaid_text}</b>\n"
         f"🚨 حد هشدار موجودی تست: <b>{test_low if test_low is not None else 3}</b>\n"
-        f"📣 عضویت اجباری کانال: {'روشن ✅' if setting_on('force_join_enabled') else 'خاموش ⛔'}"
-        + (f" • <code>{esc(setting('force_join_channel'))}</code>" if setting('force_join_channel') else ""),
+        f"📣 عضویت اجباری کانال: {'روشن ✅' if setting_on('force_join_enabled') else 'خاموش ⛔'}",
         InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("🏪 نام فروشگاه", callback_data="a:set:shop"),
@@ -999,14 +998,40 @@ async def render_settings(q):
                 InlineKeyboardButton("💤 روز مشتری ازدست‌رفته", callback_data="a:set:lostdays"),
                 InlineKeyboardButton("👑 حد VIP", callback_data="a:set:vipmin"),
             ],
-            [
-                InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:set:jointoggle"),
-                InlineKeyboardButton("🔗 کانال‌ها", callback_data="a:set:joinchannel"),
-            ],
-            [InlineKeyboardButton("🩺 بررسی کانال‌ها", callback_data="a:set:joincheck")],
+            [InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:fj")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 اکانت تست 50MB", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
         ])
     )
 
+
+async def render_force_join(q):
+    """Dedicated settings page for the forced channel-join feature."""
+    from ..forcejoin import force_join_channels
+
+    enabled = setting_on("force_join_enabled")
+    channels = force_join_channels()
+    if channels:
+        chan_lines = "\n".join(f"   • <code>{esc(c)}</code>" for c in channels)
+        chan_block = f"📋 کانال‌ها ({len(channels)}):\n{chan_lines}"
+    else:
+        chan_block = "📋 کانال‌ها: <b>تنظیم نشده</b>"
+
+    await edit(
+        q,
+        "📣 <b>عضویت اجباری</b>\n\n"
+        f"وضعیت: {'روشن ✅' if enabled else 'خاموش ⛔'}\n"
+        f"{chan_block}\n\n"
+        "کاربران باید در <b>همه‌ی</b> کانال‌های بالا عضو باشند تا بتوانند از ربات استفاده کنند.\n"
+        "⚠️ ربات باید در هر کانال <b>ادمین</b> باشد.",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "⛔ خاموش کردن" if enabled else "✅ روشن کردن",
+                callback_data="a:set:jointoggle",
+            )],
+            [InlineKeyboardButton("🔗 تعیین کانال‌ها", callback_data="a:set:joinchannel")],
+            [InlineKeyboardButton("🩺 بررسی کانال‌ها", callback_data="a:set:joincheck")],
+            [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
+        ]),
+    )
