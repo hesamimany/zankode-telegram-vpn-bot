@@ -102,6 +102,30 @@ def _run_migrations_postgres() -> None:
             except Exception as exc:      # pragma: no cover - depends on state
                 log.warning("could not drop NOT NULL on test_claims.inventory_id: %s", exc)
 
+        # SQLite INTEGER is 64-bit and stores Telegram ids (~10^10) and byte
+        # counters; Postgres INTEGER is 32-bit and raises
+        # NumericValueOutOfRange. Widen any column the old schema left narrow.
+        for table in c.table_names():
+            for col, meta in c.table_columns(table).items():
+                if str(meta.get("type", "")).lower() in {"integer", "smallint"}:
+                    try:
+                        c.execute(f"ALTER TABLE {table} ALTER COLUMN {col} TYPE BIGINT")
+                    except Exception as exc:      # pragma: no cover
+                        log.warning("could not widen %s.%s: %s", table, col, exc)
+
+        # Fractional durations and quotas (0.5 days = 12h, 0.48828125 GB =
+        # 500 MB) need a floating type on a strict engine.
+        for table, col in (
+            ("plans", "duration_days"), ("plans", "xui_traffic_gb"),
+            ("orders", "duration_days"), ("orders", "xui_traffic_gb_snapshot"),
+        ):
+            current = c.table_columns(table).get(col, {}).get("type", "")
+            if current and current.lower() in {"integer", "bigint", "smallint"}:
+                try:
+                    c.execute(f"ALTER TABLE {table} ALTER COLUMN {col} TYPE DOUBLE PRECISION")
+                except Exception as exc:  # pragma: no cover
+                    log.warning("could not widen %s.%s: %s", table, col, exc)
+
 
 def _insert_returning_id(c, sql: str, params=()) -> int:
     """INSERT returning the new row id, on either backend.

@@ -500,6 +500,8 @@ async def user_callback(q, context, data: str):
             f"💎 <b>{esc(p['title'])}</b>\n\n"
             f"💰 قیمت: <b>{money(p['price'])}</b>\n"
             f"📅 اعتبار: <b>{fmt_days(p['duration_days'] or 30)}</b>\n"
+            f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
+            f"📱 تعداد کاربر همزمان: <b>{int(p['xui_ip_limit'] or 1)}</b>\n"
             f"📝 {esc(p['description'])}\n"
             f"⚡ تحویل: {'فوری بعد از تأیید' if instant else 'پس از تأیید ادمین'}",
             InlineKeyboardMarkup([

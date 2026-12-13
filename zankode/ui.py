@@ -262,6 +262,7 @@ def payment_text(o) -> str:
         f"✅ <b>سفارش #{o['id']} با موفقیت ثبت شد</b>\n\n"
         f"📦 سرویس انتخابی: {esc(o['plan_title'])}\n"
         f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
+        f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
         f"🧾 تاریخ ثبت سفارش: <b>{jalali_date(o['created_at'])}</b>\n"
         "⏳ اعتبار سرویس از زمان فعال‌سازی/تحویل شروع می‌شود.\n"
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
@@ -279,6 +280,8 @@ def user_order_text(o) -> str:
     s = (
         f"📦 <b>سفارش #{o['id']}</b>\n\n"
         f"⚡ {esc(o['plan_title'])}\n"
+        f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
+        f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
         f"🎟 تخفیف: {money(o['discount_amount'])}\n"
         f"💰 مبلغ نهایی: <b>{money(o['final_amount'])}</b>\n"

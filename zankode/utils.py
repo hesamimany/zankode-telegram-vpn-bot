@@ -119,8 +119,79 @@ def to_int(s: str) -> Optional[int]:
     except ValueError:
         return None
 
+PERSIAN_RE = re.compile(r"[\u0600-\u06FF]")
+
 LRI = "\u2066"   # LEFT-TO-RIGHT ISOLATE
 PDI = "\u2069"   # POP DIRECTIONAL ISOLATE
+
+
+# Runs of characters that the bidi algorithm treats as left-to-right.
+# Emoji, Persian letters and Persian digits are deliberately excluded so they
+# keep their own direction.
+_LTR_RUN = re.compile(
+    r"[A-Za-z0-9]"
+    r"[A-Za-z0-9 \u00a0.,:/@_#%+=&?()\[\]-]*"
+    r"[A-Za-z0-9]"
+    r"|[A-Za-z0-9]"
+)
+
+# Regions that must never be touched: HTML tags, copyable code, and text that
+# is already isolated.
+# Order matters: the paired copy-target blocks must win over the generic tag
+# pattern, otherwise only the opening tag is skipped and the contents get
+# rewritten.
+_SKIP = re.compile(
+    r"<code[^>]*>.*?</code>"         # copy targets (configs, links)
+    r"|<pre[^>]*>.*?</pre>"
+    r"|<[^>]+>"                      # any other tag
+    r"|\u2066.*?\u2069",             # already isolated
+    re.S | re.I,
+)
+
+
+def rtl_safe(text) -> str:
+    """Isolate LTR runs so they survive the bidi algorithm inside RTL text.
+
+    Telegram renders each message with the Unicode bidi algorithm. A label like
+    "حجم: 500 MB" splits into "MB 500" without an isolate because the number and
+    the Latin unit form their own run. Wrapping every LTR run in LRI...PDI keeps
+    it contiguous and in reading order.
+
+    HTML tags and ``<code>``/``<pre>`` contents are left untouched: tags would
+    break, and users copy configs and links out of code blocks, where an
+    invisible U+2066 would corrupt the value. The function is idempotent.
+    """
+    s = str(text if text is not None else "")
+    if not s:
+        return s
+    if not PERSIAN_RE.search(s):
+        return s
+
+    out = []
+    last = 0
+    for m in _SKIP.finditer(s):
+        out.append(_isolate_runs(s[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(_isolate_runs(s[last:]))
+    return "".join(out)
+
+
+def _isolate_runs(chunk: str) -> str:
+    """Wrap each LTR run in `chunk` with LRI...PDI, trimming edge spaces."""
+    if not chunk:
+        return chunk
+
+    def repl(m):
+        run = m.group(0)
+        core = run.strip()
+        if not core:
+            return run
+        lead = run[: len(run) - len(run.lstrip())]
+        trail = run[len(run.rstrip()):]
+        return f"{lead}{LRI}{core}{PDI}{trail}"
+
+    return _LTR_RUN.sub(repl, chunk)
 
 
 def ltr(text) -> str:

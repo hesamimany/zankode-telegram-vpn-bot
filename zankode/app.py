@@ -8,6 +8,7 @@ from .storage import (
     init_db, database_integrity_check, recover_stale_reservations,
     recover_incomplete_gift_redemptions, setting,
 )
+from .rtlbot import RTLBot
 from .services import operations_watch_loop
 from .forcejoin import on_chat_member_update
 from .handlers.commands import (
@@ -163,7 +164,9 @@ def main():
 
     app = (
         Application.builder()
-        .token(BOT_TOKEN.strip())
+        # RTLBot rewrites outgoing text so Latin/numeric fragments keep their
+        # order inside Persian messages; see zankode/rtlbot.py.
+        .bot(RTLBot(BOT_TOKEN.strip()))
         .post_init(post_init)
         .post_stop(post_stop)
         .post_shutdown(post_shutdown)
