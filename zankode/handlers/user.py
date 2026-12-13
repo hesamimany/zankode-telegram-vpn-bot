@@ -807,14 +807,14 @@ async def user_callback(q, context, data: str):
         svc = xui_service_for_order(oid) if oid is not None else None
         owner_uid = int(o["service_owner_user_id"] or o["user_id"]) if o else 0
         if not o or owner_uid != uid or not svc:
-            await answer(q, "سرویس 3X-UI پیدا نشد.", True)
+            await answer(q, "سرویس پیدا نشد.", True)
             return
         try:
             st = await sync_xui_order_status(int(oid))
         except Exception:
             await edit(
                 q,
-                "🔌 <b>وضعیت لحظه‌ای 3X-UI</b>\n\n"
+                "🔌 <b>وضعیت لحظه‌ای سرویس</b>\n\n"
                 "فعلاً ارتباط با سرور برقرار نشد؛ لینک سرویس و اطلاعات ثبت‌شده شما تغییری نکرده است.",
                 InlineKeyboardMarkup([
                     [user_button("🔄 تلاش دوباره", callback_data=f"u:xui:{oid}", style="primary")],
@@ -844,7 +844,6 @@ async def user_callback(q, context, data: str):
             q,
             "🔌 <b>وضعیت لحظه‌ای سرویس</b>\n\n"
             f"📦 {esc(o['plan_title'])}\n"
-            f"🆔 <code>{esc(st.email)}</code>\n"
             f"📌 {'فعال ✅' if st.enabled else 'غیرفعال ⛔'} • {online}\n"
             f"📊 مصرف: <b>{human_bytes(st.used_bytes)}</b> از <b>{total}</b>\n"
             f"📥 باقی‌مانده: <b>{remaining}</b>\n"

@@ -8,6 +8,7 @@ handlers so panel API changes do not leak into the sales/domain layer.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import secrets
@@ -22,6 +23,45 @@ import httpx
 
 class XUIError(RuntimeError):
     """A sanitized operational error raised by the XUI adapter."""
+
+
+def _neutral_remark() -> str:
+    """Public-facing profile label; never the internal panel client name."""
+    try:
+        from .utils import brand
+
+        return brand()
+    except Exception:
+        return "VPN"
+
+
+def _neutralize_link(link: str, label: str) -> str:
+    """Rewrite the client-visible profile name inside one connection link.
+
+    3X-UI embeds the panel client email (``zk_<uid>_<order>``) as the link
+    remark, so delivered links must not pass that identifier through.
+    """
+    link = str(link or "").strip()
+    if not link:
+        return link
+    if link.startswith("vmess://"):
+        body = link[len("vmess://"):]
+        try:
+            padded = body + "=" * (-len(body) % 4)
+            payload = json.loads(base64.b64decode(padded).decode("utf-8"))
+        except Exception:
+            return link
+        if not isinstance(payload, dict):
+            return link
+        payload["ps"] = label
+        encoded = base64.b64encode(
+            json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        ).decode("ascii")
+        return "vmess://" + encoded
+    base, sep, _ = link.partition("#")
+    if not sep:
+        return link
+    return f"{base}#{quote(label, safe='')}"
 
 
 @dataclass(slots=True)
@@ -256,7 +296,8 @@ class XUIClient:
             return sub
         links = await self.connection_urls(email)
         if links:
-            return "\n".join(links)
+            label = _neutral_remark()
+            return "\n".join(_neutralize_link(x, label) for x in links)
         raise XUIError(
             "آدرس Subscription تنظیم نشده و 3X-UI نیز لینک اتصال قابل تحویل برنگرداند"
         )

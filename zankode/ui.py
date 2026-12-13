@@ -300,15 +300,11 @@ def user_order_text(o) -> str:
         s += f"\n🔄 تمدید سرویس: <code>#{o['renew_parent_order_id']}</code>"
 
     xsvc = xui_service_for_order(int(o["id"]))
-    if xsvc:
-        state = {"active": "فعال ✅", "disabled": "غیرفعال ⛔", "deleted": "حذف‌شده 🗑"}.get(str(xsvc["remote_status"]), str(xsvc["remote_status"]))
-        s += (
-            "\n\n🔌 <b>مدیریت‌شده توسط 3X-UI</b>"
-            f"\n🆔 Client: <code>{esc(xsvc['client_email'])}</code>"
-            f"\n📡 وضعیت Sync: <b>{esc(state)}</b>"
+    if xsvc and str(xsvc["remote_status"]) != "deleted":
+        state = {"active": "فعال ✅", "disabled": "غیرفعال ⛔"}.get(
+            str(xsvc["remote_status"]), "نامشخص"
         )
-        if xsvc["last_error"]:
-            s += "\n⚠️ آخرین Sync با خطا روبه‌رو شده؛ از دکمه بروزرسانی استفاده کن."
+        s += f"\n\n📡 وضعیت سرویس: <b>{esc(state)}</b>"
 
     gift = gift_for_order(int(o["id"])) if int(o["is_gift"] or 0) else None
     if gift:
