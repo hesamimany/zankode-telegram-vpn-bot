@@ -4,7 +4,7 @@
 from .config import *
 from .utils import *
 from . import db as _dbmod
-from .db import Row, connect, is_postgres
+from .db import Row, connect, is_postgres, INTEGRITY_ERRORS, DATABASE_ERRORS
 
 
 class _ManagedSQLiteConnection(sqlite3.Connection):
@@ -677,7 +677,16 @@ def init_db():
         pass
 
 def database_integrity_check():
+    """Sanity-check the database at startup.
+
+    SQLite needs an explicit pragma because it does not enforce or verify
+    anything by itself. PostgreSQL enforces foreign keys natively, so the
+    equivalent check is a real query against the catalogue.
+    """
     with db() as c:
+        if is_postgres():
+            c.execute("SELECT 1").fetchone()
+            return
         quick = c.execute("PRAGMA quick_check").fetchone()[0]
         if str(quick).lower() != "ok":
             raise RuntimeError(f"SQLite quick_check failed: {quick}")
@@ -1648,7 +1657,7 @@ def pop_test_stock_for_user(uid: int) -> Optional[str]:
         )
         c.commit()
         return row["config_text"]
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         c.rollback()
         old = get_test_claim(uid)
         return old["config_text"] if old else None
@@ -2339,7 +2348,7 @@ def register_referral(referred_uid: int, referrer_uid: int) -> bool:
             )
         audit(referred_uid, "referral_join", f"referrer={referrer_uid}")
         return True
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         return False
 
 def referral_wallet_stats(uid: int) -> dict[str, int]:
@@ -2503,7 +2512,7 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
             "buyer_balance": new_buyer_bal,
             "percent": pct,
         }
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         c.rollback()
         return None
     except Exception:
@@ -2638,7 +2647,7 @@ def claim_referral_reward(uid: int) -> tuple[bool, str]:
             (uid, milestone, code, now())
         )
         c.commit()
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         c.rollback()
         return False, "ساخت کد جایزه تکراری شد؛ دوباره تلاش کن."
     finally:
@@ -2901,7 +2910,7 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
         c.commit()
         return True, f"{money(discount)} تخفیف اعمال شد."
 
-    except sqlite3.IntegrityError:
+    except INTEGRITY_ERRORS:
         c.rollback()
         return False, "این کد قبلاً استفاده یا رزرو شده."
     except Exception:

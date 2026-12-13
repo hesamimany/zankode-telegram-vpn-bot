@@ -165,6 +165,37 @@ class PostgresBackendTests(unittest.TestCase):
         self.assertEqual(row[0], 8004)
         self.assertEqual(row.get("missing", "d"), "d")
 
+    def test_startup_integrity_check_runs_on_postgres(self):
+        """main() calls this before polling; PRAGMA quick_check crashed it."""
+        storage.database_integrity_check()
+
+    def test_backup_dump_works_on_postgres(self):
+        """The admin backup used sqlite3.backup(), which does not exist here."""
+        from zankode import services
+        path, name = services._dump_postgres_backup()
+        try:
+            import zipfile
+            with zipfile.ZipFile(path) as zf:
+                names = zf.namelist()
+            self.assertTrue(name.endswith(".zip"))
+            self.assertIn("README.txt", names)
+            self.assertIn("users.csv", names)
+        finally:
+            import os
+            os.remove(path)
+
+    def test_integrity_errors_are_caught_on_postgres(self):
+        """Duplicate keys must raise something callers actually catch."""
+        storage.upsert_user(_user(8009, "dup", "Dup"))
+        with storage.db() as c:
+            c.execute("INSERT INTO coupons(code,kind,value,created_at) "
+                      "VALUES('DUP1','percent',10,'n')")
+        from zankode.db import INTEGRITY_ERRORS
+        with self.assertRaises(INTEGRITY_ERRORS):
+            with storage.db() as c:
+                c.execute("INSERT INTO coupons(code,kind,value,created_at) "
+                          "VALUES('DUP1','percent',10,'n')")
+
     def test_fractional_values_survive(self):  # noqa: D401
         storage.upsert_user(_user(8005, "frac", "Frac"))
         plan = {

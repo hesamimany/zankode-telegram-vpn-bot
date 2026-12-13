@@ -38,6 +38,21 @@ BACKEND_POSTGRES = "postgres"
 _PG_ALIASES = {"postgres", "postgresql", "pg"}
 
 
+# Errors that mean "the write violated a constraint". Callers used to catch
+# sqlite3.IntegrityError directly, which silently stops working on Postgres
+# because psycopg raises its own classes.
+try:                                    # pragma: no cover - driver present
+    import psycopg
+    _PG_INTEGRITY = (psycopg.errors.IntegrityError,)
+    _PG_ERROR = (psycopg.Error,)
+except ImportError:                     # pragma: no cover - SQLite-only install
+    _PG_INTEGRITY = ()
+    _PG_ERROR = ()
+
+INTEGRITY_ERRORS = (sqlite3.IntegrityError,) + _PG_INTEGRITY
+DATABASE_ERRORS = (sqlite3.Error,) + _PG_ERROR
+
+
 def backend() -> str:
     """Active backend name: 'sqlite' or 'postgres'."""
     raw = (os.environ.get("DB_BACKEND", "") or "").strip().lower()

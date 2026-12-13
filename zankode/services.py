@@ -5,6 +5,7 @@ import io
 
 from .config import *
 from .utils import *
+from .db import DATABASE_ERRORS
 from .storage import *
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
@@ -429,7 +430,7 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
                 )
                 row = c.execute("SELECT delivery_attempts FROM orders WHERE id=?", (int(oid),)).fetchone()
                 attempts = int(row["delivery_attempts"] or 0) if row else 0
-        except sqlite3.Error:
+        except DATABASE_ERRORS:
             log.exception("failed to record delivery attempt order=%s", oid)
         if attempts == 5:
             try:
@@ -455,7 +456,7 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
             persisted = finalize_service_delivery(oid, config, owner_uid=uid)
             if persisted:
                 break
-        except sqlite3.Error:
+        except DATABASE_ERRORS:
             log.exception("delivery persistence failed order=%s attempt=%s", oid, attempt + 1)
             await asyncio.sleep(0.15 * (attempt + 1))
         except Exception:
@@ -987,19 +988,25 @@ async def send_receipt_admin(context, oid: int):
 async def backup_db(context):
     tmp_path = None
     try:
-        with tempfile.NamedTemporaryFile(prefix="shop_", suffix=".sqlite3", delete=False) as f:
-            tmp_path = f.name
-        s = sqlite3.connect(DB_PATH)
-        t = sqlite3.connect(tmp_path)
-        try:
-            s.backup(t)
-        finally:
-            s.close()
-            t.close()
+        if is_postgres():
+            tmp_path, filename = _dump_postgres_backup()
+        else:
+            with tempfile.NamedTemporaryFile(
+                    prefix="shop_", suffix=".sqlite3", delete=False) as f:
+                tmp_path = f.name
+            s = sqlite3.connect(DB_PATH)
+            t = sqlite3.connect(tmp_path)
+            try:
+                s.backup(t)
+            finally:
+                s.close()
+                t.close()
+            filename = f"shop_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
+
         with open(tmp_path, "rb") as f:
             await context.bot.send_document(
                 ADMIN_USER_ID, f,
-                filename=f"shop_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3",
+                filename=filename,
                 caption="💾 بکاپ دیتابیس",
                 protect_content=True,
             )
@@ -1011,4 +1018,48 @@ async def backup_db(context):
         if tmp_path:
             try: os.remove(tmp_path)
             except OSError: pass
+
+
+def _dump_postgres_backup() -> tuple[str, str]:
+    """Dump every table to a zip of CSVs (restore with psql \\copy).
+
+    PostgreSQL has no equivalent of sqlite3's backup API and pg_dump is not
+    guaranteed to exist in this image, so the tables are streamed out with
+    COPY. The archive keeps the table names, which is what a restore needs.
+    """
+    import zipfile
+
+    from .db import connect as _connect
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fd, path = tempfile.mkstemp(prefix="shop_", suffix=".zip")
+    os.close(fd)
+
+    conn = _connect(DB_PATH)
+    try:
+        tables = conn.table_names()
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for table in tables:
+                rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+                # Always write the header, even with no rows: a backup that
+                # silently omits empty tables is misleading on restore.
+                cols = (list(rows[0].keys()) if rows
+                        else list(conn.table_columns(table).keys()))
+                if not cols:
+                    continue
+                lines = [",".join(cols)]
+                for r in rows:
+                    lines.append(",".join(
+                        "" if r[c] is None else str(r[c]).replace(",", "\\,")
+                        for c in cols))
+                zf.writestr(f"{table}.csv", "\n".join(lines))
+            zf.writestr(
+                "README.txt",
+                "Zankode PostgreSQL backup\n"
+                f"created: {stamp}\n"
+                "restore: psql \\copy <table> FROM '<table>.csv' CSV HEADER\n",
+            )
+    finally:
+        conn.close()
+    return path, f"shop_backup_{stamp}.zip"
 
