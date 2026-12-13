@@ -34,9 +34,10 @@ jobs:
           done
           echo "timed out waiting for the image build"; exit 1
 
-      # Dokploy's own deploy trigger for the gateway stack. Dokploy performs the
-      # deployment (it shows up in the panel's deployment history) and pulls the
-      # fresh :latest digest via `docker stack deploy --with-registry-auth`.
+      # This repository now owns its own Dokploy stack ("zankode"), so this hook
+      # is that stack's webhook rather than the gateway stack's. Dokploy performs
+      # the deployment (it appears in the panel's deployment history) and pulls
+      # the fresh :latest digest via `docker stack deploy --with-registry-auth`.
       - name: Trigger the Dokploy compose deployment
         env:
           HOOK: ${{ secrets.DOKPLOY_COMPOSE_WEBHOOK_URL }}
