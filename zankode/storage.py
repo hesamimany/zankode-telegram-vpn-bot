@@ -4,7 +4,8 @@
 from .config import *
 from .utils import *
 from . import db as _dbmod
-from .db import Row, connect, is_postgres, INTEGRITY_ERRORS, DATABASE_ERRORS
+from .db import (Row, connect, is_postgres, INTEGRITY_ERRORS,
+                 DATABASE_ERRORS, SYNC_SEQUENCES_SQL)
 
 
 class _ManagedSQLiteConnection(sqlite3.Connection):
@@ -112,6 +113,13 @@ def _run_migrations_postgres() -> None:
                         c.execute(f"ALTER TABLE {table} ALTER COLUMN {col} TYPE BIGINT")
                     except Exception as exc:      # pragma: no cover
                         log.warning("could not widen %s.%s: %s", table, col, exc)
+
+        # Self-heal after any manual import: sequences left pointing at 1
+        # make the next INSERT fail with a duplicate key.
+        try:
+            c.execute(SYNC_SEQUENCES_SQL)
+        except Exception as exc:          # pragma: no cover
+            log.warning("could not sync identity sequences: %s", exc)
 
         # Fractional durations and quotas (0.5 days = 12h, 0.48828125 GB =
         # 500 MB) need a floating type on a strict engine.

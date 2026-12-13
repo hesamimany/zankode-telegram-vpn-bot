@@ -196,6 +196,22 @@ class PostgresBackendTests(unittest.TestCase):
                 c.execute("INSERT INTO coupons(code,kind,value,created_at) "
                           "VALUES('DUP1','percent',10,'n')")
 
+    def test_identity_sequences_are_synced(self):
+        """After an import with explicit ids the sequence must not restart at 1."""
+        storage.upsert_user(_user(8010, "seq", "Seq"))
+        with storage.db() as c:
+            # emulate an import: write a high id explicitly
+            c.execute("INSERT INTO audit(id,actor_id,action,details,created_at) "
+                      "VALUES(?,?,?,?,?)", (9999, None, "seqprobe", "", "n"))
+        storage.init_db()               # startup path must heal the sequence
+        with storage.db() as c:
+            # lastrowid does not exist on Postgres; use the app's helper.
+            new_id = storage._insert_returning_id(
+                c, "INSERT INTO audit(actor_id,action,details,created_at) "
+                   "VALUES(?,?,?,?)", (None, "seqprobe2", "", "n"))
+        self.assertGreater(int(new_id), 9999,
+                           f"sequence not synced: got id {new_id} after 9999")
+
     def test_fractional_values_survive(self):  # noqa: D401
         storage.upsert_user(_user(8005, "frac", "Frac"))
         plan = {

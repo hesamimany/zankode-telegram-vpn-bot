@@ -98,6 +98,7 @@ def main(argv=None) -> int:
     os.environ["DB_DSN"] = args.dsn
 
     from zankode import db as dbmod            # noqa: E402
+    from zankode.db import SYNC_SEQUENCES_SQL as _SYNC_SEQUENCES_SQL
     from zankode import storage                # noqa: E402
 
     src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True)
@@ -169,18 +170,11 @@ def main(argv=None) -> int:
             print(f"  {table:32} {len(data):6} rows")
 
         # Identity columns start at 1; without this the next INSERT collides
-        # with an imported primary key.
+        # with an imported primary key. pg_get_serial_sequence() is the only
+        # reliable way to find them: an identity column has no default, so
+        # inspecting information_schema defaults misses all of them.
         print("advancing identity sequences ...")
-        for table in tables:
-            cols = dst.table_columns(table)
-            for col, meta in cols.items():
-                if meta.get("identity") or "nextval" in str(meta.get("default", "")):
-                    try:
-                        dst.execute(
-                            f"SELECT setval(pg_get_serial_sequence('{table}','{col}'), "
-                            f"COALESCE((SELECT MAX({col}) FROM {table}), 1))")
-                    except Exception as exc:      # pragma: no cover
-                        print(f"  warn {table}.{col}: {exc}")
+        dst.execute(_SYNC_SEQUENCES_SQL)
 
     # ---- verification ----
     print("\nverifying ...")

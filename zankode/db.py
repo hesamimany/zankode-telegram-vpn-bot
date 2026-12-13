@@ -49,6 +49,30 @@ except ImportError:                     # pragma: no cover - SQLite-only install
     _PG_INTEGRITY = ()
     _PG_ERROR = ()
 
+# Align every identity sequence with MAX(col). An identity column has no
+# default, so this is the only reliable way to find them; after importing rows
+# with explicit ids the sequences still point at 1 and the next INSERT fails
+# with "duplicate key value violates unique constraint".
+SYNC_SEQUENCES_SQL = """
+DO $$
+DECLARE r record;
+BEGIN
+    FOR r IN
+        SELECT c.relname AS tbl, a.attname AS col
+        FROM pg_class c
+        JOIN pg_attribute a ON a.attrelid = c.oid
+        WHERE c.relkind = 'r'
+          AND a.attidentity IN ('a', 'd')
+          AND c.relnamespace = current_schema()::regnamespace
+    LOOP
+        EXECUTE format(
+            'SELECT setval(pg_get_serial_sequence(%L, %L), '
+            'GREATEST(COALESCE((SELECT MAX(%I) FROM %I), 0), 1))',
+            r.tbl, r.col, r.col, r.tbl);
+    END LOOP;
+END $$;
+"""
+
 INTEGRITY_ERRORS = (sqlite3.IntegrityError,) + _PG_INTEGRITY
 DATABASE_ERRORS = (sqlite3.Error,) + _PG_ERROR
 
