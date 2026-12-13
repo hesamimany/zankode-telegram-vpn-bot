@@ -68,6 +68,20 @@ For an XUI-mode gift, purchasing the gift creates the voucher only. The remote c
 
 Users can refresh the live status of their own XUI service. Admin order views expose sync and remote-delete controls. Deleting a remote client is a destructive action and requires the explicit admin confirmation button.
 
+## 8. Plan sales capacity
+
+Every plan — XUI-mode or inventory — can carry a sales cap (`stock_limit`, admin label **📦 ظرفیت فروش**). `0` means unlimited.
+
+A slot is consumed by every non-cancelled order of that plan, so capacity is reserved at purchase time and released when the order is rejected/cancelled or its delivered service expires. Renewals never consume a slot because they extend an existing service. Once the cap is reached the plan stays visible but is no longer purchasable, and the plan screen shows `sold / limit`.
+
+## 9. Bulk inbound changes
+
+Admin → plan → **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies an inbound set to every live XUI client of that plan in one step: missing inbounds are attached, previous inbounds are detached, the local mapping is updated, and the plan default is updated for future purchases. Per-client failures are reported and do not block the rest; subscription links, quota and expiry are untouched.
+
+## 10. User-facing output
+
+Buyers never see panel terminology. Delivered credentials are the subscription URL (or, without a subscription template, panel links whose profile name is rewritten to the shop name), and order/status screens report service state without panel wording or the internal `zk_...` client identifier.
+
 ## Legacy mode
 
 `XUI_API_MODE=legacy` is provided for older X-UI style deployments using username/password session login. Modern token-based mode is preferred. Legacy behavior is best-effort because old panel forks differ in endpoint behavior.

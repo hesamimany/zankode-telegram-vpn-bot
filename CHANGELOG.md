@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Per-plan sales capacity (`stock_limit`, admin **📦 ظرفیت فروش**) for auto 3X-UI plans and inventory plans alike; `0` keeps a plan unlimited. A slot is taken by each non-cancelled order, released when the order is rejected/cancelled or its service expires, renewals never consume a slot, and a full plan stays listed but cannot be purchased.
+- Bulk inbound update per plan: **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies one inbound set to every live 3X-UI client of the plan (attach missing, detach previous), updates the local mapping, and updates the plan default for future purchases.
+
+### Fixed
+- Buyer-facing screens no longer mention 3X-UI or expose the internal `zk_<uid>_<order>` client identifier.
+- When no subscription template is configured, delivered panel links have their profile name rewritten to the shop name instead of the panel client email.
+
+### Testing
+- New suites cover plan capacity accounting and the user-facing leakage of panel identifiers.
+
 ## 2.2.1 — 2026-08-18
 
 ### Reliability & Correctness
