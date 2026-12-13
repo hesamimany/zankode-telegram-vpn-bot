@@ -383,7 +383,7 @@ async def send_protected_credential(
             uid,
             inline_text,
             parse_mode="HTML",
-            protect_content=True,
+            protect_content=PROTECT_CONTENT,
             reply_markup=reply_markup,
         )
         return
@@ -399,7 +399,7 @@ async def send_protected_credential(
             "به‌دلیل طول زیاد، کانفیگ به‌صورت فایل متنی محافظت‌شده ارسال شد."
         ),
         parse_mode="HTML",
-        protect_content=True,
+        protect_content=PROTECT_CONTENT,
         reply_markup=reply_markup,
     )
 
@@ -585,7 +585,7 @@ async def complete_gift_with_config(context, oid: int, config: Optional[str] = N
                 "اگر این پیام پاک شد، کد هدیه داخل جزئیات سفارش شما هم باقی می‌ماند."
             ),
             parse_mode="HTML",
-            protect_content=True,
+            protect_content=PROTECT_CONTENT,
             reply_markup=main_kb(int(o["user_id"]))
         )
     except TelegramError:
@@ -1008,7 +1008,7 @@ async def backup_db(context):
                 ADMIN_USER_ID, f,
                 filename=filename,
                 caption="💾 بکاپ دیتابیس",
-                protect_content=True,
+                protect_content=PROTECT_CONTENT,
             )
         audit(ADMIN_USER_ID, "backup")
     except Exception:

@@ -187,8 +187,10 @@ class _FlakyBot:
         self.messages = []
 
     async def send_message(self, chat_id, text, **kwargs):
-        # The first protected credential delivery fails; later UI messages succeed.
-        if kwargs.get("protect_content") and self.fail_delivery_once:
+        # The first credential delivery fails; later UI messages succeed.
+        # Keyed on the credential markup, not on protect_content, so the retry
+        # path is exercised regardless of the PROTECT_CONTENT setting.
+        if "<code>" in str(text) and self.fail_delivery_once:
             self.fail_delivery_once = False
             raise TelegramError("simulated Telegram delivery failure")
         self.messages.append((chat_id, text, kwargs))

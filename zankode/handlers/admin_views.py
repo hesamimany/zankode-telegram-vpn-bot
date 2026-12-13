@@ -150,7 +150,7 @@ async def export_csv(context, kind: str):
                 else:
                     w.writerow(["unsupported"])
         with open(tmp,"rb") as fh:
-            await context.bot.send_document(ADMIN_USER_ID, fh, filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv", protect_content=True)
+            await context.bot.send_document(ADMIN_USER_ID, fh, filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv", protect_content=PROTECT_CONTENT)
         audit(ADMIN_USER_ID,"csv_export",kind)
     finally:
         if tmp:

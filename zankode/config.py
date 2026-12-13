@@ -118,6 +118,14 @@ USER_MENU_ICON_SLOTS = {
 
 # ======================== PREMIUM EVERYTHING MODE ========================
 # True enables Premium Custom Emoji for buttons and HTML messages when possible.
+# Telegram's "protected content" disables copy and forward on a message.
+# Off by default: a buyer has to copy their own config to use it, and the gift
+# flow asks them to forward a code to the recipient. Set PROTECT_CONTENT=1 to
+# re-enable it for deployments that prefer blocking forwarding over usability.
+PROTECT_CONTENT = os.getenv("PROTECT_CONTENT", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+
 USE_CUSTOM_EMOJI = True
 
 # Valid animated/video Custom Emoji IDs are preferred.

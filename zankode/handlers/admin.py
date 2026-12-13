@@ -995,7 +995,7 @@ async def admin_callback(q, context, data: str):
                     f"<code>{esc(config)}</code>"
                 ),
                 parse_mode="HTML",
-                protect_content=True,
+                protect_content=PROTECT_CONTENT,
                 reply_markup=main_kb(uid)
             )
         except TelegramError:
