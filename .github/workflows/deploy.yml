@@ -1,0 +1,47 @@
+name: Deploy to Dokploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    needs: []
+    runs-on: ubuntu-latest
+    steps:
+      # The deployable artifact is the image published by publish-image.yml for
+      # this exact commit. Waiting on that run keeps deploy and artifact on the
+      # same SHA instead of deploying whatever :latest happens to be.
+      - name: Wait for the published image of this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha="${{ github.sha }}"
+          for i in $(seq 1 40); do
+            state=$(gh run list --repo "${{ github.repository }}" \
+              --workflow publish-image.yml --commit "$sha" --limit 1 \
+              --json status,conclusion --jq '.[0] | "\(.status)/\(.conclusion // "")"')
+            echo "attempt $i: $state"
+            case "$state" in
+              completed/success) echo "image ready"; exit 0 ;;
+              completed/*) echo "image build failed: $state"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "timed out waiting for the image build"; exit 1
+
+      - name: Redeploy zankode service over SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DOKPLOY_DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DOKPLOY_DEPLOY_HOST }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+            -o ConnectTimeout=20 "$DEPLOY_HOST" deploy
