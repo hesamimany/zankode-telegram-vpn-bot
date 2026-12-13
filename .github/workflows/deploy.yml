@@ -11,12 +11,11 @@ concurrency:
 
 jobs:
   deploy:
-    needs: []
     runs-on: ubuntu-latest
     steps:
-      # The deployable artifact is the image published by publish-image.yml for
-      # this exact commit. Waiting on that run keeps deploy and artifact on the
-      # same SHA instead of deploying whatever :latest happens to be.
+      # Dokploy deploys whatever :latest points at when the hook fires, so the
+      # image for this commit has to exist first. Waiting on publish-image.yml
+      # for the same SHA removes the race where the hook would ship the old tag.
       - name: Wait for the published image of this commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -35,13 +34,19 @@ jobs:
           done
           echo "timed out waiting for the image build"; exit 1
 
-      - name: Redeploy zankode service over SSH
+      # Dokploy's own deploy trigger for the gateway stack. Dokploy performs the
+      # deployment (it shows up in the panel's deployment history) and pulls the
+      # fresh :latest digest via `docker stack deploy --with-registry-auth`.
+      - name: Trigger the Dokploy compose deployment
         env:
-          DEPLOY_SSH_KEY: ${{ secrets.DOKPLOY_DEPLOY_SSH_KEY }}
-          DEPLOY_HOST: ${{ secrets.DOKPLOY_DEPLOY_HOST }}
+          HOOK: ${{ secrets.DOKPLOY_COMPOSE_WEBHOOK_URL }}
         run: |
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
-            -o ConnectTimeout=20 "$DEPLOY_HOST" deploy
+          body=$(printf '{"ref":"refs/heads/main","after":"%s","repository":{"full_name":"%s"}}' \
+            "${{ github.sha }}" "${{ github.repository }}")
+          code=$(curl -sS -o /tmp/hook.out -w '%{http_code}' -X POST \
+            -H 'content-type: application/json' \
+            -H 'x-github-event: push' \
+            -d "$body" "$HOOK")
+          echo "http=$code"
+          cat /tmp/hook.out; echo
+          [ "$code" = "200" ] || exit 1
