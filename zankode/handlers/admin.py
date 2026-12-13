@@ -523,8 +523,12 @@ async def admin_callback(q, context, data: str):
                     InlineKeyboardButton("🛰 Inbound IDs", callback_data=f"a:pedit:{pid}:xui_inbounds"),
                     InlineKeyboardButton("📊 حجم XUI", callback_data=f"a:pedit:{pid}:xui_traffic"),
                 ],
+                [InlineKeyboardButton("🛰 اعمال گروهی Inbound روی کاربران پلن", callback_data=f"a:pbinb:{pid}")],
                 [
                     InlineKeyboardButton("📱 IP Limit", callback_data=f"a:pedit:{pid}:xui_ip"),
+                    InlineKeyboardButton("📦 ظرفیت فروش", callback_data=f"a:pedit:{pid}:stock_limit"),
+                ],
+                [
                     InlineKeyboardButton("⚡ موجودی", callback_data=f"a:stockp:{pid}"),
                 ],
                 [InlineKeyboardButton("📊 آمار دقیق پلن", callback_data=f"a:planstats:{pid}")],
@@ -547,6 +551,67 @@ async def admin_callback(q, context, data: str):
         await context.bot.send_message(
             ADMIN_USER_ID,
             f"✏️ مقدار جدید {labels.get(field, field)} برای پلن #{spid} رو بفرست."
+        )
+        return
+
+    if data.startswith("a:pbinb:"):
+        pid = int(data.rsplit(":", 1)[1])
+        p = get_plan(pid)
+        if not p or not plan_is_xui(p):
+            await answer(q, "این پلن حالت تحویل 3X-UI ندارد.", True)
+            return
+        count = len(xui_services_for_plan(pid))
+        set_action(aid, "plan_bulk_inbounds", str(pid))
+        await context.bot.send_message(
+            ADMIN_USER_ID,
+            f"🛰 <b>اعمال گروهی Inbound</b> — پلن #{pid}\n\n"
+            f"👥 سرویس‌های فعال/غیرفعال این پلن: <b>{count}</b>\n"
+            f"🛰 Inbound فعلی پلن: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n\n"
+            "لیست جدید Inbound ID را بفرست (مثل <code>1,2,5</code>).\n"
+            "اینباندهای قبلی از کلاینت‌ها جدا و اینباندهای جدید اضافه می‌شوند؛ "
+            "لینک ساب و حجم/انقضای کاربران تغییر نمی‌کند."
+        )
+        return
+
+    if data.startswith("a:pbinbok:"):
+        pid = int(data.rsplit(":", 1)[1])
+        pending = setting(f"plan_bulk_pending_{aid}", "")
+        set_setting(f"plan_bulk_pending_{aid}", "")
+        ids = parse_inbound_ids(pending)
+        if not ids:
+            await answer(q, "درخواست منقضی شده؛ دوباره از پلن شروع کن.", True)
+            return
+        await answer(q)
+        await edit(q, "⏳ <b>اعمال گروهی Inbound</b>\n\nدر حال اعمال روی سرویس‌های پلن…")
+        try:
+            res = await bulk_apply_plan_inbounds(pid, ids)
+        except Exception as exc:
+            await edit(
+                q,
+                "⛔ <b>اعمال گروهی ناموفق بود</b>\n\n"
+                f"<code>{esc(str(exc)[:300])}</code>",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 پلن", callback_data=f"a:plan:{pid}")],
+                ]),
+            )
+            return
+        body = (
+            "✅ <b>اعمال گروهی Inbound انجام شد</b>\n\n"
+            f"📦 پلن #{pid}\n"
+            f"🛰 Inbound جدید: <code>{esc(','.join(str(x) for x in res['inbound_ids']))}</code>\n"
+            f"👥 کل سرویس‌ها: <b>{res['total']}</b>\n"
+            f"✅ موفق: <b>{res['ok']}</b> • ⛔ ناموفق: <b>{res['failed']}</b>"
+        )
+        if res["errors"]:
+            body += "\n\n⚠️ نمونه خطاها:\n" + "\n".join(
+                f"• <code>{esc(e)}</code>" for e in res["errors"]
+            )
+        await edit(
+            q,
+            body,
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 پلن", callback_data=f"a:plan:{pid}")],
+            ]),
         )
         return
 

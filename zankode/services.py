@@ -897,6 +897,63 @@ async def delete_xui_service(oid: int) -> bool:
     return True
 
 
+async def bulk_apply_plan_inbounds(pid: int, inbound_ids: list[int]) -> dict:
+    """Push one inbound set onto every live 3X-UI client of a plan.
+
+    The plan default is updated too, so later purchases inherit the same set.
+    Each client is reconciled independently: attach missing, detach extra.
+    """
+    ids = [int(x) for x in inbound_ids if int(x) > 0]
+    if not ids:
+        raise XUIError("حداقل یک Inbound ID معتبر لازم است")
+    plan = get_plan(int(pid))
+    if not plan or not plan_is_xui(plan):
+        raise XUIError("این پلن حالت تحویل 3X-UI ندارد")
+
+    xui = XUIClient()
+    if not xui.configured:
+        raise XUIError("تنظیمات XUI کامل نیست")
+
+    rows = xui_services_for_plan(int(pid))
+    ok = 0
+    failed = 0
+    errors: list[str] = []
+    for row in rows:
+        email = str(row["client_email"] or "")
+        oid = int(row["order_id"])
+        if not email:
+            failed += 1
+            errors.append(f"#{oid}: شناسه کلاینت خالی است")
+            continue
+        try:
+            await xui.reconcile_inbounds(email, ids)
+        except Exception as exc:
+            failed += 1
+            errors.append(f"#{oid}: {str(exc)[:120]}")
+            try:
+                set_xui_service_error(oid, str(exc))
+            except DATABASE_ERRORS:
+                log.exception("bulk inbound error persist failed order=%s", oid)
+            continue
+        set_xui_service_inbounds(oid, ids)
+        ok += 1
+
+    set_plan_inbound_ids(int(pid), ids)
+    audit(
+        ADMIN_USER_ID,
+        "plan_bulk_inbounds",
+        f"plan={pid};ids={','.join(str(x) for x in ids)};ok={ok};failed={failed}",
+    )
+    return {
+        "plan_id": int(pid),
+        "inbound_ids": ids,
+        "total": len(rows),
+        "ok": ok,
+        "failed": failed,
+        "errors": errors[:5],
+    }
+
+
 async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bool:
     o = get_order(oid)
     if not o or o["status"] != APPROVED:

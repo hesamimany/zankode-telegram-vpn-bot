@@ -1433,6 +1433,42 @@ def xui_services_for_user(uid: int):
             "WHERE xs.user_id=? ORDER BY xs.order_id DESC LIMIT 30", (uid,)
         ).fetchall()
 
+def xui_services_for_plan(pid: int):
+    """Live 3X-UI clients of one plan; deleted remotes are excluded."""
+    with db() as c:
+        return c.execute(
+            "SELECT xs.*,o.plan_title,o.status,o.expires_at FROM xui_services xs "
+            "JOIN orders o ON o.id=xs.order_id "
+            "WHERE xs.plan_id=? AND xs.remote_status IN ('active','disabled') "
+            "ORDER BY xs.order_id",
+            (int(pid),),
+        ).fetchall()
+
+def set_xui_service_inbounds(oid: int, inbound_ids: list[int]):
+    root_id = service_root_id(int(oid))
+    text = ",".join(str(int(x)) for x in inbound_ids if int(x) > 0)
+    with db() as c:
+        c.execute(
+            "UPDATE xui_services SET inbound_ids=?,updated_at=? WHERE order_id=?",
+            (text, now(), root_id),
+        )
+
+def set_xui_service_error(oid: int, message: str):
+    root_id = service_root_id(int(oid))
+    with db() as c:
+        c.execute(
+            "UPDATE xui_services SET last_error=?,updated_at=? WHERE order_id=?",
+            (str(message)[:500], now(), root_id),
+        )
+
+def set_plan_inbound_ids(pid: int, inbound_ids: list[int]):
+    text = ",".join(str(int(x)) for x in inbound_ids if int(x) > 0)
+    with db() as c:
+        c.execute(
+            "UPDATE plans SET xui_inbound_ids=?,updated_at=? WHERE id=?",
+            (text, now(), int(pid)),
+        )
+
 def xui_dashboard_metrics() -> dict[str, int]:
     with db() as c:
         total = int(c.execute("SELECT COUNT(*) FROM xui_services").fetchone()[0])

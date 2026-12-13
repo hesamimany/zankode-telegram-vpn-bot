@@ -458,6 +458,37 @@ async def admin_action(update, context, a) -> bool:
         await m.reply_text("✅ پلن ساخته شد.", reply_markup=admin_kb())
         return True
 
+    if name == "plan_bulk_inbounds":
+        pid = to_int(payload)
+        if pid is None or not m.text:
+            return True
+        ids = parse_inbound_ids(m.text)
+        if not ids:
+            await m.reply_text("حداقل یک Inbound ID معتبر بفرست؛ مثال: 1,2,5")
+            return True
+        p = get_plan(pid)
+        if not p:
+            clear_action(aid)
+            await m.reply_text("پلن پیدا نشد.")
+            return True
+        count = len(xui_services_for_plan(pid))
+        set_setting(f"plan_bulk_pending_{aid}", ",".join(str(x) for x in ids))
+        clear_action(aid)
+        await m.reply_text(
+            "🛰 <b>تأیید اعمال گروهی Inbound</b>\n\n"
+            f"📦 {esc(p['title'])}\n"
+            f"🛰 Inbound جدید: <code>{esc(','.join(str(x) for x in ids))}</code>\n"
+            f"👥 سرویس‌های متأثر: <b>{count}</b>\n\n"
+            "اینباندهای قبلی از این کلاینت‌ها جدا می‌شوند و اینباند جدید اضافه می‌شود. "
+            "لینک ساب، حجم و انقضای کاربران دست نمی‌خورد.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ اعمال کن", callback_data=f"a:pbinbok:{pid}")],
+                [InlineKeyboardButton("🔙 انصراف", callback_data=f"a:plan:{pid}")],
+            ]),
+        )
+        return True
+
     if name.startswith("plan_edit_"):
         pid = to_int(payload)
         if pid is None or not m.text: return True
