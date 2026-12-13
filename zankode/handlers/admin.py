@@ -485,6 +485,13 @@ async def admin_callback(q, context, data: str):
         p = get_plan(pid)
         if not p:
             return
+        cap = plan_capacity_state(p)
+        cap_text = (
+            "📦 ظرفیت: <b>بدون سقف</b>\n"
+            if cap["limit"] <= 0
+            else f"📦 ظرفیت: <b>{cap['sold']}</b> از <b>{cap['limit']}</b>"
+            + (" • تکمیل ⛔\n" if cap["sold_out"] else f" • باقی‌مانده <b>{cap['left']}</b>\n")
+        )
         await edit(
             q,
             f"📦 <b>{esc(p['title'])}</b>\n\n"
@@ -497,6 +504,7 @@ async def admin_callback(q, context, data: str):
                 f"📊 حجم: <b>{ltr(fmt_gb(p['xui_traffic_gb']))}</b> • 📱 IP: <b>{ltr(int(p['xui_ip_limit'] or 0))}</b>\n"
                 if plan_is_xui(p) else f"⚡ موجودی: <b>{stock_count(pid)}</b>\n"
             )
+            + cap_text
             + f"📌 {'فعال ✅' if p['is_active'] else 'غیرفعال ⛔'}",
             InlineKeyboardMarkup([
                 [
@@ -534,6 +542,7 @@ async def admin_callback(q, context, data: str):
             "xui_inbounds": "Inbound IDها مثل 1,2,5",
             "xui_traffic": "حجم XUI بر حسب GB (0=نامحدود)",
             "xui_ip": "محدودیت IP (0=بدون محدودیت)",
+            "stock_limit": "ظرفیت فروش پلن (0=بدون سقف)",
         }
         await context.bot.send_message(
             ADMIN_USER_ID,

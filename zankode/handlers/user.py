@@ -495,6 +495,28 @@ async def user_callback(q, context, data: str):
             await answer(q, "پلن معتبر نیست.", True)
             return
         instant = stock_count(pid) > 0 and setting_on("auto_delivery")
+        cap = plan_capacity_state(p)
+        cap_line = ""
+        if cap["limit"] > 0:
+            cap_line = (
+                f"\n📦 ظرفیت: <b>{cap['sold']}</b> از <b>{cap['limit']}</b>"
+                + ("" if not cap["sold_out"] else " • تکمیل شد ⛔")
+            )
+        buy_rows = []
+        if cap["sold_out"]:
+            buy_rows.append([
+                user_button("⛔ ظرفیت این پلن تکمیل شده", callback_data="u:plans", style="danger")
+            ])
+        else:
+            buy_rows.append([
+                user_button("✅ ثبت سفارش", callback_data=f"u:buy:{pid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID)
+            ])
+            buy_rows.append([
+                user_button("🎁 خرید این سرویس برای هدیه", callback_data=f"u:giftbuy:{pid}", style="primary")
+            ])
+        buy_rows.append([
+            user_button("↩️ بازگشت به پلن‌ها", callback_data="u:plans", style="danger")
+        ])
         await edit(
             q,
             f"💎 <b>{esc(p['title'])}</b>\n\n"
@@ -503,12 +525,9 @@ async def user_callback(q, context, data: str):
             f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
             f"📱 تعداد کاربر همزمان: <b>{int(p['xui_ip_limit'] or 1)}</b>\n"
             f"📝 {esc(p['description'])}\n"
-            f"⚡ تحویل: {'فوری بعد از تأیید' if instant else 'پس از تأیید ادمین'}",
-            InlineKeyboardMarkup([
-                [user_button("✅ ثبت سفارش", callback_data=f"u:buy:{pid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID)],
-                [user_button("🎁 خرید این سرویس برای هدیه", callback_data=f"u:giftbuy:{pid}", style="primary")],
-                [user_button("↩️ بازگشت به پلن‌ها", callback_data="u:plans", style="danger")],
-            ])
+            f"⚡ تحویل: {'فوری بعد از تأیید' if instant else 'پس از تأیید ادمین'}"
+            + cap_line,
+            InlineKeyboardMarkup(buy_rows)
         )
         return
 
@@ -520,6 +539,9 @@ async def user_callback(q, context, data: str):
         p = get_plan(pid) if pid is not None else None
         if not p or not p["is_active"]:
             await answer(q, "پلن معتبر نیست.", True)
+            return
+        if plan_capacity_state(p)["sold_out"]:
+            await answer(q, "ظرفیت این پلن تکمیل شده است.", True)
             return
         if count_open_orders(uid) >= MAX_OPEN_ORDERS_PER_USER:
             await answer(q, f"حداکثر {MAX_OPEN_ORDERS_PER_USER} سفارش باز مجاز است.", True)
@@ -553,6 +575,10 @@ async def user_callback(q, context, data: str):
                 "🧾 <b>برای همین پلن یک سفارش باز داری.</b>\n\n" + payment_text(existing),
                 payment_kb(existing["id"])
             )
+            return
+
+        if plan_capacity_state(p)["sold_out"]:
+            await answer(q, "ظرفیت این پلن تکمیل شده است.", True)
             return
 
         if count_open_orders(uid) >= MAX_OPEN_ORDERS_PER_USER:

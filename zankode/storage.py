@@ -187,6 +187,7 @@ def init_db():
             xui_inbound_ids TEXT NOT NULL DEFAULT '',
             xui_traffic_gb INTEGER NOT NULL DEFAULT 0,
             xui_ip_limit INTEGER NOT NULL DEFAULT 1,
+            stock_limit INTEGER NOT NULL DEFAULT 0,
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -437,6 +438,7 @@ def init_db():
         ensure_column(c, "plans", "xui_inbound_ids", "TEXT NOT NULL DEFAULT ''")
         ensure_column(c, "plans", "xui_traffic_gb", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "plans", "xui_ip_limit", "INTEGER NOT NULL DEFAULT 1")
+        ensure_column(c, "plans", "stock_limit", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "orders", "duration_days", "INTEGER NOT NULL DEFAULT 30")
         ensure_column(c, "orders", "purchased_at", "TEXT")
         ensure_column(c, "orders", "service_activated_at", "TEXT")
@@ -1445,6 +1447,48 @@ def stock_count(pid: int) -> int:
         return c.execute(
             "SELECT COUNT(*) FROM inventory WHERE plan_id=? AND status='available'", (pid,)
         ).fetchone()[0]
+
+def plan_stock_limit(plan) -> int:
+    """Sales cap configured on the plan; 0 means unlimited."""
+    try:
+        value = plan["stock_limit"]
+    except (KeyError, IndexError, TypeError):
+        return 0
+    return max(0, int(value or 0))
+
+def plan_sold_count(pid: int) -> int:
+    """Slots currently consumed on a plan.
+
+    A renewal extends an existing service so it never consumes a slot. Every
+    other non-cancelled order holds one: reserved at purchase, kept while the
+    delivered service is still valid, and released once the order is
+    rejected/cancelled or its service has expired.
+    """
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM orders WHERE plan_id=? "
+            "AND COALESCE(renew_parent_order_id,0)=0 "
+            "AND status NOT IN (?,?) "
+            "AND (status<>? OR expires_at IS NULL OR expires_at>?)",
+            (int(pid), REJECTED, CANCELLED, COMPLETED, now()),
+        ).fetchone()[0])
+
+def plan_capacity_left(plan) -> Optional[int]:
+    """Remaining sellable slots; None when the plan has no cap."""
+    limit = plan_stock_limit(plan)
+    if limit <= 0:
+        return None
+    return max(0, limit - plan_sold_count(int(plan["id"])))
+
+def plan_capacity_state(plan) -> dict[str, Any]:
+    limit = plan_stock_limit(plan)
+    sold = plan_sold_count(int(plan["id"])) if limit > 0 else 0
+    return {
+        "limit": limit,
+        "sold": sold,
+        "left": None if limit <= 0 else max(0, limit - sold),
+        "sold_out": limit > 0 and sold >= limit,
+    }
 
 def add_stock(pid: int, configs: list[str]) -> int:
     clean = list(dict.fromkeys(x.strip() for x in configs if x.strip()))[:500]

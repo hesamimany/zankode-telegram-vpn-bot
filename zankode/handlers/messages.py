@@ -503,6 +503,14 @@ async def admin_action(update, context, a) -> bool:
                 await m.reply_text("IP Limit باید بین ۰ تا ۱۰۰۰ باشد؛ صفر یعنی بدون محدودیت.")
                 return True
             col, val = "xui_ip_limit", v
+        elif field == "stock_limit":
+            v = to_int(m.text)
+            if v is None or not (0 <= v <= 1_000_000):
+                await m.reply_text(
+                    "ظرفیت فروش باید بین ۰ تا ۱,۰۰۰,۰۰۰ باشد؛ صفر یعنی بدون سقف."
+                )
+                return True
+            col, val = "stock_limit", v
         else:
             clear_action(aid); return True
         with db() as c:

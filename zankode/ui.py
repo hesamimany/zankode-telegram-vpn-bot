@@ -215,14 +215,20 @@ def admin_more_kb() -> InlineKeyboardMarkup:
     ])
 
 def plans_kb() -> InlineKeyboardMarkup:
-    rows = [[
-        user_button(
-            f"⚡ {p['title']} • {money(p['price'])}",
-            callback_data=f"u:plan:{p['id']}",
-            style="primary",
-            icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
-        )
-    ] for p in active_plans()]
+    rows = []
+    for p in active_plans():
+        cap = plan_capacity_state(p)
+        suffix = ""
+        if cap["limit"] > 0:
+            suffix = " • تکمیل ⛔" if cap["sold_out"] else f" • {cap['left']} ظرفیت"
+        rows.append([
+            user_button(
+                f"⚡ {p['title']} • {money(p['price'])}{suffix}",
+                callback_data=f"u:plan:{p['id']}",
+                style="primary",
+                icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
+            )
+        ])
     rows.append([
         user_button("↩️ بازگشت", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_BACK_ID)
     ])
