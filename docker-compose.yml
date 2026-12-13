@@ -1,3 +1,10 @@
+# DEPRECATED - the gateway stack moved to the private repository
+# hesamimany/happypaste-gateway, which Dokploy now deploys.
+#
+# This copy is kept only so history is not rewritten. Secrets were removed:
+# the previous values were committed to a public repository and have been
+# rotated. Do not deploy from this file.
+
 # Gateway edge: 3x-ui + payment-gateway decoy + Zankode storefront bot.
 #
 # Deployed by Dokploy from this repository (compose source = github).
@@ -10,7 +17,7 @@ services:
     restart: unless-stopped
     environment:
       XUI_DB_TYPE: postgres
-      XUI_DB_DSN: "postgres://xui:${XUI_DB_PASSWORD}@postgres-copy-cross-platform-alarm-4q7aqn:5432/xui?sslmode=disable"
+      XUI_DB_DSN: "${XUI_DB_DSN:?set in Dokploy}"
       XUI_DB_MAX_OPEN_CONNS: "10"
       XUI_DB_MAX_IDLE_CONNS: "5"
       XUI_SKIP_HSTS: "true"
@@ -71,9 +78,9 @@ services:
     environment:
       PORT: "8080"
       PANEL_PATH: "/merchant/console"
-      GATE_SECRET: "cc263115ebe7415ac2bb3123884cbec35575c2fd55e8b75d"
+      GATE_SECRET: "${GATE_SECRET:?set in Dokploy}"
       GATE_USER: "merchant"
-      GATE_PASS: "TqCQEW1QnbAKqb"
+      GATE_PASS: "${GATE_PASS:?set in Dokploy}"
     volumes:
       - /opt/gateway/decoy/app.py:/app/app.py:ro
     networks:
