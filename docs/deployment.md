@@ -29,9 +29,58 @@ Dokploy panel and in this repo's `DOKPLOY_COMPOSE_WEBHOOK_URL` secret.
 
 ## Host requirements
 
-- `/opt/gateway/zankode.env` — `BOT_TOKEN`, `ADMIN_USER_ID`, `DATABASE_URL`,
-  `XUI_*`. Bind-mounted read-only; never committed.
+- `/opt/gateway/zankode.env` — the **only** env source for this stack.
+  Bind-mounted read-only at `/run/secrets/zankode.env`; never committed.
+  The container command sources it (`set -a; . /run/secrets/zankode.env; set +a`).
+
+  Required: `BOT_TOKEN`, `ADMIN_USER_ID`, `DB_FILE` (or `DB_BACKEND=postgres`
+  plus `DB_DSN`), `XUI_*`.
+
+  **Dokploy's panel environment variables do not reach this container.** The
+  compose file has no `environment:` or `env_file:` block — adding a variable in
+  the panel is silently ignored. Edit the host file and restart the service.
+
+  > The code reads `DB_FILE` / `DB_BACKEND` / `DB_DSN`. It does **not** read
+  > `DATABASE_URL`; an entry by that name in the host file does nothing.
+
 - The image is public on GHCR, so the node pulls it without registry auth.
+
+## Crypto payments in production
+
+Append these to `/opt/gateway/zankode.env`, then restart the service:
+
+```
+PAYMENTS_NETWORK=mainnet
+PAYMENTS_TRON_XPUB=xpub6...
+PAYMENTS_EVM_XPUB_BSC=xpub6...
+PAYMENTS_TRONGRID_API_KEY=...
+PAYMENTS_TRONSCAN_API_KEY=...
+PAYMENTS_DB_URL=sqlite:////data/payments.db
+```
+
+`PAYMENTS_DB_URL` is not optional in the container. Left to its default it is
+derived from `DB_FILE`; if that is unset the invoice database lands in `/app`,
+outside the `zankode-data:/data` volume, and every redeploy deletes the invoices
+while orders still point at them — settlement stops silently and a new invoice
+can re-lease an address that already holds money. The bot logs an error at
+startup if it detects this.
+
+```bash
+# append, keeping a backup and staying idempotent
+sudo cp /opt/gateway/zankode.env /opt/gateway/zankode.env.bak
+sudo sed -i '/^PAYMENTS_/d' /opt/gateway/zankode.env
+sudo sh -c 'cat >> /opt/gateway/zankode.env' <<'EOF'
+PAYMENTS_NETWORK=mainnet
+...
+EOF
+
+docker stack services zankode-9wtaeg          # confirm the service name
+docker service update --force zankode-9wtaeg_bot   # re-reads the file
+```
+
+Verify: `docker service logs --tail 50 zankode-9wtaeg_bot` should show no
+`crypto payments:` error line, and the panel's **💠 پرداخت با ارز دیجیتال**
+screen should list each chain as `فعال ✅` once it is toggled on.
 
 ## Verifying a release
 
