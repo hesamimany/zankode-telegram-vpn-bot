@@ -410,6 +410,14 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_xui_services_user ON xui_services(user_id,updated_at);
         CREATE INDEX IF NOT EXISTS idx_xui_services_email ON xui_services(client_email);
 
+        CREATE TABLE IF NOT EXISTS admins(
+            user_id INTEGER PRIMARY KEY,
+            role TEXT NOT NULL DEFAULT 'support',
+            granted_by INTEGER,
+            created_at TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1
+        );
+
         CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
         CREATE INDEX IF NOT EXISTS idx_stock ON inventory(plan_id,status);
@@ -751,6 +759,127 @@ def blocked(uid: int) -> bool:
 def set_block(uid: int, value: bool):
     with db() as c:
         c.execute("UPDATE users SET is_blocked=? WHERE user_id=?", (1 if value else 0, uid))
+
+# ======================== Admin roles ========================
+# The env ADMIN_USER_ID is the immutable owner and is never stored as a row, so
+# a bad row can never lock the owner out. Everyone else is a row in `admins`.
+
+ROLE_OWNER = "owner"
+ROLE_ADMIN = "admin"
+ROLE_SUPPORT = "support"
+ADMIN_ROLES = (ROLE_OWNER, ROLE_ADMIN, ROLE_SUPPORT)
+
+# role_of() runs on every callback and every admin message, so it is cached.
+# Every writer below invalidates the cache; the TTL is only a safety net for a
+# second process writing to the same database.
+_ROLE_CACHE_TTL = 30.0
+_role_cache: dict[int, tuple[float, Optional[str]]] = {}
+
+
+def invalidate_role_cache(uid: Optional[int] = None) -> None:
+    if uid is None:
+        _role_cache.clear()
+        return
+    try:
+        _role_cache.pop(int(uid), None)
+    except (TypeError, ValueError):
+        _role_cache.clear()
+
+
+def role_of(uid) -> Optional[str]:
+    """Effective role: 'owner' | 'admin' | 'support' | None.
+
+    Fails closed: any database error means "no role", never "admin".
+    """
+    if uid is None:
+        return None
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return None
+    if uid <= 0:
+        return None
+
+    if ADMIN_USER_ID and uid == int(ADMIN_USER_ID):
+        return ROLE_OWNER
+
+    hit = _role_cache.get(uid)
+    if hit and (time.monotonic() - hit[0]) < _ROLE_CACHE_TTL:
+        return hit[1]
+
+    role = None
+    try:
+        with db() as c:
+            row = c.execute(
+                "SELECT role FROM admins WHERE user_id=? AND is_active=1", (uid,)
+            ).fetchone()
+        if row and str(row["role"]) in ADMIN_ROLES:
+            role = str(row["role"])
+    except DATABASE_ERRORS:
+        role = None
+
+    _role_cache[uid] = (time.monotonic(), role)
+    return role
+
+
+def admin_role(uid) -> Optional[str]:
+    """Alias kept for readability at call sites that expect a stored role."""
+    return role_of(uid)
+
+
+def is_admin_role(uid) -> bool:
+    return role_of(uid) is not None
+
+
+def grant_admin(uid: int, role: str, actor: Optional[int] = None) -> bool:
+    """Grant or change a role. Returns False when the request is invalid."""
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return False
+    if str(role) not in ADMIN_ROLES:
+        return False
+    # The owner is defined by configuration and cannot be granted or replaced.
+    if uid == int(ADMIN_USER_ID or 0):
+        return False
+    with db() as c:
+        c.execute(
+            "INSERT INTO admins(user_id,role,granted_by,created_at,is_active) "
+            "VALUES(?,?,?,?,1) "
+            "ON CONFLICT(user_id) DO UPDATE SET role=excluded.role,"
+            "granted_by=excluded.granted_by,created_at=excluded.created_at,is_active=1",
+            (uid, str(role), actor, now()),
+        )
+    invalidate_role_cache(uid)
+    return True
+
+
+def revoke_admin(uid: int, actor: Optional[int] = None) -> bool:
+    """Deactivate a granted role. The configured owner cannot be revoked."""
+    try:
+        uid = int(uid)
+    except (TypeError, ValueError):
+        return False
+    if uid == int(ADMIN_USER_ID or 0):
+        return False
+    with db() as c:
+        cur = c.execute(
+            "UPDATE admins SET is_active=0 WHERE user_id=? AND is_active=1", (uid,)
+        )
+        changed = cur.rowcount
+    invalidate_role_cache(uid)
+    return bool(changed)
+
+
+def list_admins() -> list:
+    """Active granted roles, newest first, with the owning user's display data."""
+    with db() as c:
+        return c.execute(
+            "SELECT a.user_id,a.role,a.granted_by,a.created_at,"
+            "u.full_name,u.username "
+            "FROM admins a LEFT JOIN users u ON u.user_id=a.user_id "
+            "WHERE a.is_active=1 ORDER BY a.created_at DESC"
+        ).fetchall()
 
 def find_user(q: str):
     q = q.strip()

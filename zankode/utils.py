@@ -305,7 +305,19 @@ def brand() -> str:
 
 
 def is_admin(uid: Optional[int]) -> bool:
-    return bool(uid and ADMIN_USER_ID and int(uid) == int(ADMIN_USER_ID))
+    """True for any granted role: owner, admin or support.
+
+    Backed by ``storage.role_of`` (imported lazily: storage imports this module),
+    so a revoke takes effect on the next call instead of at restart.
+    """
+    if not uid:
+        return False
+    try:
+        from .roles import role_of
+        return role_of(uid) is not None
+    except Exception:
+        # Fail closed: a broken role lookup must never widen access.
+        return bool(ADMIN_USER_ID and int(uid) == int(ADMIN_USER_ID))
 
 def validate_config():
     if not BOT_TOKEN.strip():
