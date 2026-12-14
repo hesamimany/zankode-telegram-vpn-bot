@@ -3,15 +3,22 @@
 ## Unreleased
 
 ### Added
+- Three-tier admin roles (`owner` / `admin` / `support`) stored in a new `admins` table, with promotion and revocation from the user profile (**🛡 تعیین نقش مدیریتی**) and an owner-only **🛡 مدیران** roster. `ADMIN_USER_ID` stays the immutable owner; granted roles take effect immediately and are revoked on the next callback.
+- One capability gate for the whole `a:` namespace plus a matching keyboard filter, so a support user sees and can press only customer-ops screens (receipts, tickets, wallet top-ups, user lookup); sales figures, pricing, broadcast, exports, settings, 3X-UI and backups stay with admin/owner.
+- Admin work items fan out by capability (`notify_admins`) instead of always landing in the owner's chat: receipts, ticket media, manual-delivery prompts and low-stock alerts reach every role that can act on them, and staged text-entry prompts are delivered to the admin who started the flow.
 - Per-plan sales capacity (`stock_limit`, admin **📦 ظرفیت فروش**) for auto 3X-UI plans and inventory plans alike; `0` keeps a plan unlimited. A slot is taken by each non-cancelled order, released when the order is rejected/cancelled or its service expires, renewals never consume a slot, and a full plan stays listed but cannot be purchased.
 - Bulk inbound update per plan: **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies one inbound set to every live 3X-UI client of the plan (attach missing, detach previous), updates the local mapping, and updates the plan default for future purchases.
 
 ### Fixed
+- A blocked admin no longer keeps panel access: the block check now runs before the admin namespace instead of after it.
+- CSV exports, order receipts and delivery notifications go to the admin who requested them instead of the owner's chat.
+- Background events (XUI provisioning failures, delivery persistence, bulk inbound updates) record the real actor or `NULL` in `audit` instead of attributing the action to the owner.
 - Buyer-facing screens no longer mention 3X-UI or expose the internal `zk_<uid>_<order>` client identifier.
 - When no subscription template is configured, delivered panel links have their profile name rewritten to the shop name instead of the panel client email.
 
 ### Testing
 - New suites cover plan capacity accounting and the user-facing leakage of panel identifiers.
+- `tests/test_admin_roles.py` covers the capability map (including a guard that every `a:` callback literal in `handlers/admin.py` resolves to a capability), role storage and owner immutability, the gate for all three roles, menu/gate agreement, and notification fan-out.
 
 ## 2.2.1 — 2026-08-18
 
