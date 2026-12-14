@@ -6,8 +6,6 @@ from .config import _TelegramInlineKeyboardButton, _premium_icon_for_text, _vali
 from .utils import *
 from .storage import *
 from .roles import can_see
-from .payments import crypto as crypto_pay
-from .payments.cards import active_card, format_card, get_card
 
 def _visible_rows(uid: Optional[int], rows) -> list:
     """Drop buttons the caller's role cannot use; ``uid=None`` keeps everything.
@@ -196,9 +194,6 @@ def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
             InlineKeyboardButton("💳 کیف پول‌ها", callback_data="a:wallets"),
         ],
         [
-            InlineKeyboardButton("🏦 پرداخت‌ها", callback_data="a:pay"),
-        ],
-        [
             InlineKeyboardButton("🔔 اعلان‌ها", callback_data="a:notifications"),
             InlineKeyboardButton("🎫 تیکت‌ها", callback_data="a:tickets:0"),
         ],
@@ -267,88 +262,6 @@ def plans_kb() -> InlineKeyboardMarkup:
     ])
     return InlineKeyboardMarkup(rows)
 
-def order_card_block(o) -> str:
-    """The destination card the buyer must pay to, as frozen on the order.
-
-    Falls back to the currently active card for orders created before the card
-    table existed, so old open orders keep showing something payable.
-    """
-    number = str(o["card_number_snapshot"] or "") if o is not None else ""
-    holder = str(o["card_holder_snapshot"] or "") if o is not None else ""
-    bank = ""
-    if number:
-        card = get_card(o["card_id"]) if o["card_id"] else None
-        bank = str(card["bank"] or "") if card else ""
-    else:
-        card = active_card()
-        if card:
-            number, holder, bank = card["card_number"], card["holder"], str(card["bank"] or "")
-        else:
-            number, holder = setting("card_number"), setting("card_holder")
-    if not number:
-        return (
-            "⚠️ <b>در حال حاضر کارت فعالی برای واریز تعریف نشده است.</b>\n"
-            "لطفاً با پشتیبانی تماس بگیرید."
-        )
-    block = (
-        "💳 <b>شماره کارت جهت واریز</b>\n"
-        f"<code>{esc(format_card(number))}</code>\n"
-        f"👤 به نام: <b>{esc(holder or '—')}</b>"
-    )
-    if bank:
-        block += f"\n🏦 {esc(bank)}"
-    return block
-
-
-def active_card_block() -> str:
-    """Same block for screens that are not tied to an order (wallet top-up)."""
-    return order_card_block(None)
-
-
-def payer_card_line(o) -> str:
-    """The card the buyer said they would pay from, masked to first six + last four."""
-    number = str(o["payer_card"] or "") if o is not None else ""
-    if not number:
-        return ""
-    bank = str(o["payer_card_bank"] or "") if o is not None else ""
-    line = f"🧾 کارت پرداخت‌کننده: <code>{esc(format_card(number, masked=True))}</code>"
-    if bank:
-        line += f" • {esc(bank)}"
-    return line
-
-
-def crypto_order_block(o) -> str:
-    """USDT payment instructions for an order that has a bound crypto invoice."""
-    chain = str(o["crypto_chain"] or "")
-    asset = str(o["crypto_asset"] or "USDT")
-    status = str(o["crypto_status"] or "pending")
-    network = str(o["crypto_network"] or "mainnet")
-    lines = ["───────────────────"]
-    if network != "mainnet":
-        # A testnet invoice must never be mistaken for a real payment.
-        lines.append("🧪 <b>شبکه آزمایشی (TESTNET) — این پرداخت پول واقعی نیست.</b>")
-    lines += [
-        f"🌐 شبکه: <b>{esc(crypto_pay.chain_label(chain))}</b>",
-        f"💰 مبلغ دقیق: <b>{esc(o['crypto_amount'])} {esc(asset)}</b>",
-        "📬 آدرس واریز:",
-        f"<code>{esc(o['crypto_address'])}</code>",
-    ]
-    if o["crypto_expires_at"]:
-        lines.append(f"⏳ مهلت پرداخت تا: <b>{esc(o['crypto_expires_at'])}</b>")
-    lines.append(f"📌 وضعیت: <b>{esc(crypto_pay.status_label(status))}</b>")
-    lines.append("")
-    if status in crypto_pay.TERMINAL_PAID:
-        lines.append("✅ پرداخت شما روی شبکه تأیید شد.")
-    elif status in crypto_pay.TERMINAL_DEAD:
-        lines.append("⛔ این فاکتور منقضی شده است؛ می‌توانید روش پرداخت دیگری انتخاب کنید.")
-    else:
-        lines.append(
-            "⚠️ فقط همان شبکه و همان توکن را واریز کنید و مبلغ را دقیقاً رعایت کنید.\n"
-            "پس از تأیید شبکه، سفارش خودکار تأیید و سرویس تحویل می‌شود."
-        )
-    return "\n".join(lines)
-
-
 def payment_kb(oid: int) -> InlineKeyboardMarkup:
     o = get_order(oid)
     rows = []
@@ -361,21 +274,6 @@ def payment_kb(oid: int) -> InlineKeyboardMarkup:
                 icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID,
             )
         ])
-
-    crypto_status = str(o["crypto_status"] or "") if o else ""
-    crypto_open = bool(o and o["crypto_invoice_id"]) and crypto_status not in crypto_pay.TERMINAL_PAID
-    if o and o["status"] in (AWAIT_RECEIPT, REJECTED):
-        if crypto_open:
-            rows.append([user_button(
-                "🔄 بررسی پرداخت کریپتو", callback_data=f"u:cryptocheck:{oid}", style="primary",
-                icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID
-            )])
-        elif crypto_pay.enabled_flag() and crypto_pay.enabled_chains():
-            rows.append([user_button(
-                "💠 پرداخت با ارز دیجیتال", callback_data=f"u:paymethod:{oid}", style="primary",
-                icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID
-            )])
-
     rows += [
         [user_button(
             "💸 ارسال فیش واریز", callback_data=f"u:receipt:{oid}", style="success",
@@ -394,7 +292,7 @@ def payment_kb(oid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 def payment_text(o) -> str:
-    head = (
+    return (
         f"✅ <b>سفارش #{o['id']} با موفقیت ثبت شد</b>\n\n"
         f"📦 سرویس انتخابی: {esc(o['plan_title'])}\n"
         f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
@@ -404,20 +302,13 @@ def payment_text(o) -> str:
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
         f"🎟 تخفیف شما: {money(o['discount_amount'])}\n"
         f"💰 مبلغ قابل پرداخت: <b>{money(o['final_amount'])}</b>\n"
-    )
-
-    if str(o["payment_method"] or "") == "crypto" and o["crypto_invoice_id"]:
-        return head + crypto_order_block(o)
-
-    body = ["───────────────────", order_card_block(o)]
-    payer = payer_card_line(o)
-    if payer:
-        body.append(payer)
-    body.append("───────────────────")
-    body.append(
+        "───────────────────\n"
+        "💳 شماره کارت جهت واریز:\n"
+        f"<code>{esc(setting('card_number'))}</code>\n"
+        f"👤 به نام: <b>{esc(setting('card_holder'))}</b>\n"
+        "───────────────────\n"
         "لطفاً پس از واریز، تصویر فیش پرداختتون رو همینجا ارسال کنید تا فرایند فعال‌سازی انجام بشه 🙏"
     )
-    return head + "\n".join(body)
 
 def user_order_text(o) -> str:
     s = (
@@ -430,13 +321,6 @@ def user_order_text(o) -> str:
         f"💰 مبلغ نهایی: <b>{money(o['final_amount'])}</b>\n"
         f"📌 وضعیت: {STATUS.get(o['status'], esc(o['status']))}"
     )
-    if str(o["payment_method"] or "card") == "crypto" and o["crypto_invoice_id"]:
-        s += f"\n🌐 روش پرداخت: <b>{esc(crypto_pay.chain_label(str(o['crypto_chain'] or '')))}</b>"
-        s += f"\n💰 مبلغ کریپتو: <b>{esc(o['crypto_amount'])} {esc(o['crypto_asset'] or 'USDT')}</b>"
-        s += f"\n📌 وضعیت پرداخت: {esc(crypto_pay.status_label(str(o['crypto_status'] or '')))}"
-    payer = payer_card_line(o)
-    if payer:
-        s += f"\n{payer}"
     if o["purchased_at"]:
         s += f"\n🛒 تاریخ خرید: <b>{jalali_date(o['purchased_at'])}</b>"
     if o["expires_at"]:
@@ -546,31 +430,6 @@ def admin_order_text(o) -> str:
             xui_part += f"\n🔄 آخرین Sync: <b>{esc(xsvc['last_sync_at'])}</b>"
         if xsvc["last_error"]:
             xui_part += f"\n⚠️ <code>{esc(str(xsvc['last_error'])[:180])}</code>"
-    # Payment detail an admin needs to reconcile a transfer: which card the buyer
-    # said they would pay from, and which destination card / chain we showed.
-    method = str(o["payment_method"] or "card")
-    pay_lines: list[str] = []
-    if method == "crypto" and o["crypto_invoice_id"]:
-        chain_line = f"🌐 کریپتو: <b>{esc(crypto_pay.chain_label(str(o['crypto_chain'] or '')))}</b>"
-        if str(o["crypto_network"] or "mainnet") != "mainnet":
-            chain_line += " 🧪 TESTNET"
-        pay_lines.append(chain_line)
-        pay_lines.append(
-            f"💰 {esc(o['crypto_amount'])} {esc(o['crypto_asset'] or 'USDT')}"
-            f" • {esc(crypto_pay.status_label(str(o['crypto_status'] or '')))}"
-        )
-        pay_lines.append(f"📬 <code>{esc(o['crypto_address'])}</code>")
-    else:
-        snapshot = str(o["card_number_snapshot"] or "")
-        if snapshot:
-            pay_lines.append(f"💳 کارت مقصد: <code>{esc(format_card(snapshot))}</code>")
-    if o["payer_card"]:
-        payer = f"🧾 کارت پرداخت‌کننده: <code>{esc(format_card(str(o['payer_card'])))}</code>"
-        if o["payer_card_bank"]:
-            payer += f" • {esc(o['payer_card_bank'])}"
-        pay_lines.append(payer)
-    pay_part = ("\n" + "\n".join(pay_lines)) if pay_lines else ""
-
     return (
         f"🧾 <b>سفارش #{o['id']}</b>\n\n"
         f"👤 {esc(o['full_name'])}\n"
@@ -583,8 +442,7 @@ def admin_order_text(o) -> str:
         f"💰 نهایی: <b>{money(o['final_amount'])}</b>\n"
         f"🗓 خرید: <b>{jalali_date(o['purchased_at'])}</b>\n"
         f"✅ تکمیل: <b>{jalali_date(o['completed_at']) if o['completed_at'] else '—'}</b>\n"
-        f"🎁 نوع: <b>{'هدیه' if int(o['is_gift'] or 0) else 'خرید عادی'}</b>"
-        f"{pay_part}\n"
+        f"🎁 نوع: <b>{'هدیه' if int(o['is_gift'] or 0) else 'خرید عادی'}</b>\n"
         f"📌 {STATUS.get(o['status'], esc(o['status']))}"
         f"{xui_part}"
     )

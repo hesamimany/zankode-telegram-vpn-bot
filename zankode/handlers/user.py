@@ -16,47 +16,6 @@ from ..testaccounts import (
     issue_test, test_is_xui, test_result_text, test_summary,
 )
 from ..xui import XUIClient
-from ..payments import crypto as crypto_pay
-import asyncio
-
-PAYER_CARD_PROMPT = (
-    "💳 <b>یک قدم تا فاکتور</b>\n\n"
-    "برای تطبیق واریزی، شماره کارتی که با آن پرداخت می‌کنید را ارسال کنید.\n"
-    "مبلغ باید از همین کارت واریز شود تا سفارش سریع‌تر تأیید شود.\n\n"
-    "مثال: <code>6037 9911 2233 4455</code>"
-)
-
-
-def payer_card_kb(oid: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [user_button("❌ انصراف", callback_data="u:cancel", style="danger")],
-        [user_button("↩️ بازگشت به سفارش", callback_data=f"u:order:{oid}", style="danger")],
-    ])
-
-
-async def show_payment_step(q, uid: int, oid: int, *, prefix: str = "") -> None:
-    """Show the invoice — but only once the payer's own card is on file.
-
-    That card is what lets an admin match an incoming transfer to this order
-    instead of guessing between two receipts of the same amount, so it is
-    collected *before* the invoice, not as an afterthought.
-    """
-    o = get_order(oid)
-    if not o or int(o["user_id"]) != int(uid):
-        await answer(q, "سفارش معتبر نیست.", True)
-        return
-    lead = f"{prefix}\n\n" if prefix else ""
-    if o["status"] not in (AWAIT_RECEIPT, REJECTED):
-        await edit(q, lead + user_order_text(o), InlineKeyboardMarkup([
-            [user_button("↩️ سفارش‌های من", callback_data="u:orders", style="danger")]
-        ]))
-        return
-    if not str(o["payer_card"] or ""):
-        set_action(uid, "payer_card", str(oid))
-        await edit(q, lead + PAYER_CARD_PROMPT, payer_card_kb(oid))
-        return
-    clear_action(uid)
-    await edit(q, lead + payment_text(o), payment_kb(oid))
 
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
@@ -160,8 +119,8 @@ async def user_callback(q, context, data: str):
                     q,
                     f"💳 <b>درخواست شارژ باز #{existing_topup['id']}</b>\n\n"
                     f"💰 مبلغ: <b>{money(existing_topup['amount'])}</b>\n"
-                    f"{active_card_block()}\n\n"
-                    "عکس فیش را همین‌جا ارسال کن.",
+                    f"💳 کارت: <code>{esc(setting('card_number'))}</code>\n\n"
+                    "عکس فیش را همینجا ارسال کن.",
                     InlineKeyboardMarkup([[user_button("❌ انصراف", callback_data="u:cancel", style="danger")]])
                 )
             else:
@@ -176,8 +135,9 @@ async def user_callback(q, context, data: str):
             q,
             f"💳 <b>شارژ کیف پول #{tid}</b>\n\n"
             f"💰 مبلغ: <b>{money(amount)}</b>\n"
-            f"{active_card_block()}\n\n"
-            "بعد از واریز، عکس فیش را همین‌جا بفرست.",
+            f"💳 کارت: <code>{esc(setting('card_number'))}</code>\n"
+            f"👤 به نام: <b>{esc(setting('card_holder'))}</b>\n\n"
+            "بعد از واریز، عکس فیش را همینجا بفرست.",
             InlineKeyboardMarkup([[user_button("❌ انصراف", callback_data="u:cancel", style="danger")]])
         )
         return
@@ -589,14 +549,12 @@ async def user_callback(q, context, data: str):
             return
         purchase_dt, time_source = await time_ir_now()
         oid = create_order(uid, p, purchase_dt, time_source, is_gift=True)
+        o = get_order(oid)
         audit(uid, "gift_order_create", f"order={oid}")
-        await show_payment_step(
-            q, uid, oid,
-            prefix=(
-                "🎁 <b>سفارش هدیه ثبت شد</b>\n"
-                "بعد از پرداخت، کانفیگ برای خودت نمایش داده نمی‌شود؛ یک کد هدیه دریافت می‌کنی "
-                "که به شخص موردنظر می‌فرستی."
-            ),
+        await edit(
+            q,
+            "🎁 <b>سفارش هدیه ثبت شد</b>\n\nبعد از پرداخت، کانفیگ برای خودت نمایش داده نمی‌شود؛ یک کد هدیه دریافت می‌کنی که به شخص موردنظر می‌فرستی.\n\n" + payment_text(o),
+            payment_kb(oid)
         )
         return
 
@@ -613,9 +571,10 @@ async def user_callback(q, context, data: str):
 
         existing = reusable_open_order(uid, int(pid))
         if existing:
-            await show_payment_step(
-                q, uid, int(existing["id"]),
-                prefix="🧾 <b>برای همین پلن یک سفارش باز داری.</b>",
+            await edit(
+                q,
+                "🧾 <b>برای همین پلن یک سفارش باز داری.</b>\n\n" + payment_text(existing),
+                payment_kb(existing["id"])
             )
             return
 
@@ -634,8 +593,9 @@ async def user_callback(q, context, data: str):
 
         purchase_dt, time_source = await time_ir_now()
         oid = create_order(uid, p, purchase_dt, time_source)
+        o = get_order(oid)
         audit(uid, "order_create", f"order={oid},source={time_source}")
-        await show_payment_step(q, uid, oid)
+        await edit(q, payment_text(o), payment_kb(oid))
         return
 
     if data.startswith("u:renewfast:"):
@@ -739,9 +699,10 @@ async def user_callback(q, context, data: str):
             return
         existing = pending_renewal(uid, int(parent["id"]))
         if existing:
-            await show_payment_step(
-                q, uid, int(existing["id"]),
-                prefix="🔄 <b>برای این سرویس یک تمدید در جریان داری.</b>",
+            await edit(
+                q,
+                "🔄 <b>برای این سرویس یک تمدید در جریان داری.</b>\n\n" + payment_text(existing),
+                payment_kb(existing["id"])
             )
             return
 
@@ -759,8 +720,9 @@ async def user_callback(q, context, data: str):
             return
         purchase_dt, time_source = await time_ir_now()
         oid = create_order(uid, p, purchase_dt, time_source, renew_parent_order_id=int(parent["id"]))
+        o = get_order(oid)
         audit(uid, "renew_order_create", f"parent={parent['id']},order={oid},source={time_source}")
-        await show_payment_step(q, uid, oid, prefix=f"🔄 <b>تمدید سرویس #{parent['id']}</b>")
+        await edit(q, f"🔄 <b>تمدید سرویس #{parent['id']}</b>\n\n" + payment_text(o), payment_kb(oid))
         return
 
     if data.startswith("u:walletpay:"):
@@ -829,109 +791,6 @@ async def user_callback(q, context, data: str):
         )
         return
 
-    if data.startswith("u:pay:"):
-        oid = to_int(data.rsplit(":", 1)[1])
-        if oid is None:
-            return
-        await show_payment_step(q, uid, oid)
-        return
-
-    if data.startswith("u:paymethod:"):
-        oid = to_int(data.rsplit(":", 1)[1])
-        o = get_order(oid) if oid is not None else None
-        if not o or int(o["user_id"]) != uid or o["status"] not in (AWAIT_RECEIPT, REJECTED):
-            await answer(q, "این سفارش قابل پرداخت نیست.", True)
-            return
-        chains = crypto_pay.enabled_chains()
-        if not crypto_pay.enabled_flag() or not chains:
-            await answer(q, "پرداخت با ارز دیجیتال در حال حاضر فعال نیست.", True)
-            return
-        rate = crypto_pay.rate_toman()
-        if rate <= 0:
-            await answer(q, "نرخ تبدیل تتر تنظیم نشده؛ فعلاً کارت‌به‌کارت استفاده کنید.", True)
-            return
-        try:
-            amount = crypto_pay.amount_for_order(int(o["final_amount"]))
-        except crypto_pay.CryptoError as exc:
-            await answer(q, str(exc), True)
-            return
-        rows = [
-            [user_button(
-                f"🌐 {crypto_pay.chain_label(key)}",
-                callback_data=f"u:cryptochain:{oid}:{key}",
-                style="success",
-            )]
-            for key in chains
-        ]
-        rows.append([user_button("↩️ بازگشت به سفارش", callback_data=f"u:pay:{oid}", style="danger")])
-        await edit(
-            q,
-            f"💠 <b>پرداخت با ارز دیجیتال — سفارش #{oid}</b>\n\n"
-            f"💰 مبلغ سفارش: <b>{money(o['final_amount'])}</b>\n"
-            f"💱 نرخ تبدیل: هر تتر <b>{money(rate)}</b>\n"
-            f"💵 معادل: <b>{esc(amount)} USDT</b>\n\n"
-            "شبکه‌ای که می‌خواهید از آن پرداخت کنید را انتخاب کنید:",
-            InlineKeyboardMarkup(rows),
-        )
-        return
-
-    if data.startswith("u:cryptochain:"):
-        parts = data.split(":")
-        oid = to_int(parts[2]) if len(parts) > 2 else None
-        chain = parts[3] if len(parts) > 3 else ""
-        o = get_order(oid) if oid is not None else None
-        if not o or int(o["user_id"]) != uid or o["status"] not in (AWAIT_RECEIPT, REJECTED):
-            await answer(q, "این سفارش قابل پرداخت نیست.", True)
-            return
-        if rate_limit(context, uid, "crypto_invoice", 4.0):
-            await answer(q, "چند ثانیه صبر کن و دوباره تلاش کن.", True)
-            return
-        try:
-            info = crypto_pay.create_invoice_for_order(o, chain)
-        except crypto_pay.CryptoError as exc:
-            await answer(q, str(exc), True)
-            return
-        audit(uid, "crypto_invoice_create", f"order={oid};chain={chain};amount={info['amount']}")
-        o = get_order(oid)
-        await edit(q, payment_text(o), payment_kb(oid))
-        return
-
-    if data.startswith("u:cryptocheck:"):
-        oid = to_int(data.rsplit(":", 1)[1])
-        o = get_order(oid) if oid is not None else None
-        if not o or int(o["user_id"]) != uid:
-            await answer(q, "سفارش معتبر نیست.", True)
-            return
-        if not str(o["crypto_invoice_id"] or ""):
-            await answer(q, "برای این سفارش فاکتور کریپتویی ثبت نشده است.", True)
-            return
-        if rate_limit(context, uid, "crypto_check", 3.0):
-            await answer(q, "چند ثانیه صبر کن؛ وضعیت به‌زودی به‌روز می‌شود.", True)
-            return
-        # One on-demand chain read, then the normal settlement pass. Blocking
-        # HTTP work runs off the event loop.
-        try:
-            await asyncio.to_thread(crypto_pay.run_pass)
-        except Exception:
-            log.exception("on-demand crypto pass failed for order %s", oid)
-        try:
-            await crypto_pay.settle_pending_orders(context)
-        except Exception:
-            log.exception("crypto settlement failed for order %s", oid)
-        o = get_order(oid)
-        if o["status"] != AWAIT_RECEIPT:
-            await edit(
-                q,
-                "✅ <b>پرداخت شما تأیید شد.</b>\n\n" + user_order_text(o),
-                InlineKeyboardMarkup([
-                    [user_button("📦 سفارش‌های من", callback_data="u:orders", style="primary")],
-                    [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
-                ]),
-            )
-            return
-        await edit(q, payment_text(o), payment_kb(oid))
-        return
-
     if data.startswith("u:receipt:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
@@ -941,23 +800,11 @@ async def user_callback(q, context, data: str):
         if o["status"] not in (AWAIT_RECEIPT, REJECTED):
             await answer(q, "فیش جدید قابل ارسال نیست.", True)
             return
-        if not str(o["payer_card"] or ""):
-            # Same door, same rule: the payer's card is what makes the receipt
-            # matchable, so it is collected before the receipt is accepted.
-            await show_payment_step(q, uid, int(oid))
-            return
-        if str(o["payment_method"] or "") == "crypto":
-            # Sending a receipt means paying by card. Flip the order's display
-            # back so the screen and the receipt agree; an already-open crypto
-            # invoice stays valid and would still settle if it gets paid.
-            set_payment_method(int(oid), "card")
-            o = get_order(int(oid))
         set_action(uid, "receipt", str(oid))
         await edit(
             q,
             f"📸 <b>ارسال فیش واریزی برای سفارش #{oid}</b>\n\n"
-            f"💰 مبلغ قابل پرداخت: <b>{money(o['final_amount'])}</b>\n"
-            f"{order_card_block(o)}\n\n"
+            f"💰 مبلغ قابل پرداخت: <b>{money(o['final_amount'])}</b>\n\n"
             "لطفاً تصویر واضح فیش واریزی خود را ارسال کنید.",
             InlineKeyboardMarkup([
                 [user_button("❌ انصراف", callback_data="u:cancel", style="danger")],
@@ -1060,11 +907,6 @@ async def user_callback(q, context, data: str):
         if not o or o["user_id"] != uid:
             return
         rows = []
-        if o["status"] == AWAIT_RECEIPT:
-            rows.append([user_button(
-                "💳 ادامه پرداخت", callback_data=f"u:pay:{oid}", style="success",
-                icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID
-            )])
         if o["status"] in (AWAIT_RECEIPT, REJECTED):
             if o["status"] == AWAIT_RECEIPT and wallet_balance(uid) >= int(o["final_amount"]):
                 rows.append([user_button("⚡ پرداخت از کیف پول", callback_data=f"u:walletpay:{oid}", style="success")])

@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """Admin callback-query flows and approval/rejection operations."""
 
-import asyncio
-
 from ..config import *
 from ..utils import *
 from ..storage import *
@@ -16,10 +14,6 @@ from .xuiactions import (
     email_for, render_client_detail, render_clients_list,
 )
 from ..xuimanage import reset_client_traffic, set_client_enabled
-from ..payments import crypto as crypto_pay
-from ..payments.cards import (
-    activate_card, delete_card, ensure_legacy_card, get_card,
-)
 
 async def admin_callback(q, context, data: str):
     aid = q.from_user.id
@@ -1289,165 +1283,6 @@ async def admin_callback(q, context, data: str):
         await render_user_icon_settings(q)
         return
 
-    if data == "a:pay":
-        # Import the legacy single card once, so an upgraded shop keeps taking
-        # card payments instead of silently losing its only card.
-        ensure_legacy_card()
-        await render_payments(q)
-        return
-
-    if data == "a:cards":
-        await render_cards(q)
-        return
-
-    if data == "a:cardsadd":
-        set_action(aid, "card_add")
-        await context.bot.send_message(
-            aid,
-            "➕ <b>افزودن کارت پرداخت</b>\n\n"
-            "شماره کارت، نام صاحب کارت و (اختیاری) نام بانک را در یک پیام بفرست:\n"
-            "<code>6037 9911 2233 4455 | علی رضایی | بانک ملی</code>\n\n"
-            "اولین کارت به‌صورت خودکار فعال می‌شود.",
-            parse_mode="HTML",
-        )
-        return
-
-    if data.startswith("a:card:"):
-        await render_card(q, to_int(data.rsplit(":", 1)[1]))
-        return
-
-    if data.startswith("a:cardact:"):
-        card_id = to_int(data.rsplit(":", 1)[1])
-        if activate_card(card_id, actor=aid):
-            await answer(q, "این کارت فعال شد.")
-        else:
-            await answer(q, "کارت پیدا نشد.", True)
-        await render_card(q, card_id)
-        return
-
-    if data.startswith("a:carddel:"):
-        await render_card_delete(q, to_int(data.rsplit(":", 1)[1]))
-        return
-
-    if data.startswith("a:carddelok:"):
-        card_id = to_int(data.rsplit(":", 1)[1])
-        card = get_card(card_id)
-        if card and delete_card(card_id, actor=aid):
-            await answer(q, "کارت حذف شد.")
-        else:
-            await answer(q, "کارت پیدا نشد.", True)
-        await render_cards(q)
-        return
-
-    if data.startswith("a:cardedit:"):
-        _, _, rest = data.partition("a:cardedit:")
-        cid_raw, _, field = rest.partition(":")
-        card = get_card(to_int(cid_raw) if cid_raw else None)
-        if not card or field not in {"holder", "bank", "note"}:
-            await answer(q, "کارت معتبر نیست.", True)
-            return
-        set_action(aid, "card_edit", f"{card['id']}:{field}")
-        prompts = {
-            "holder": "👤 نام صاحب کارت را بفرست.",
-            "bank": "🏦 نام بانک را بفرست (خالی بفرست تا خودکار تشخیص داده شود).",
-            "note": "📝 یادداشت این کارت را بفرست (مثلاً «کارت اصلی»).",
-        }
-        await context.bot.send_message(aid, prompts[field])
-        return
-
-    if data == "a:crypto":
-        await render_crypto(q)
-        return
-
-    if data == "a:cryptotoggle":
-        on = setting_on("crypto_enabled")
-        set_setting("crypto_enabled", "0" if on else "1")
-        crypto_pay.reset_state()
-        audit(aid, "crypto_toggle", "off" if on else "on")
-        await render_crypto(q)
-        return
-
-    if data == "a:cryptorate":
-        set_action(aid, "crypto_rate")
-        await context.bot.send_message(
-            aid,
-            "💱 قیمت هر تتر به تومان را بفرست.\nمثال: <code>95000</code>",
-            parse_mode="HTML",
-        )
-        return
-
-    if data == "a:cryptorefresh":
-        ok, message = crypto_pay.refresh_rate()
-        await answer(q, message, not ok)
-        await render_crypto(q)
-        return
-
-    if data == "a:cryptottl":
-        set_action(aid, "crypto_ttl")
-        await context.bot.send_message(
-            aid,
-            f"⏳ مهلت پرداخت فاکتور کریپتو را به دقیقه بفرست "
-            f"({crypto_pay.MIN_TTL_MINUTES} تا {crypto_pay.MAX_TTL_MINUTES}).",
-        )
-        return
-
-    if data.startswith("a:cryptochain:"):
-        key = data.rsplit(":", 1)[1]
-        state = crypto_pay.toggle_chain(key)
-        # The watcher caches its enabled-chain tuple; drop it so a toggle takes
-        # effect on the next pass instead of at restart.
-        crypto_pay.reset_state()
-        audit(aid, "crypto_chain", f"{key}={'on' if state else 'off'}")
-        await render_crypto(q)
-        return
-
-    if data.startswith("a:cryptoseed:"):
-        key = data.rsplit(":", 1)[1]
-        if not crypto_pay.chain_ready(key):
-            await answer(q, "برای این شبکه xpub تنظیم نشده است.", True)
-            return
-        if not crypto_pay.chain_has_contract(key):
-            await answer(q, "برای این شبکه قرارداد توکن تنظیم نشده است.", True)
-            return
-        set_action(aid, "crypto_seedpool", key)
-        await context.bot.send_message(
-            aid,
-            f"📦 چند آدرس برای {crypto_pay.chain_label(key)} ساخته شود؟ (۱ تا ۱۰۰)",
-        )
-        return
-
-    if data == "a:paywithdraw":
-        await render_withdrawals(q)
-        return
-
-    if data.startswith("a:paywithdrawset:"):
-        await render_withdraw_prompt(q, data.rsplit(":", 1)[1])
-        return
-
-    if data.startswith("a:payaddrs:"):
-        parts = data.split(":")
-        key = parts[2] if len(parts) > 2 else ""
-        want_balance = len(parts) > 3 and parts[3] == "bal"
-        if not want_balance:
-            await render_chain_addresses(q, key)
-            return
-        await answer(q, "در حال بررسی موجودی…")
-        # Only addresses that were actually leased can hold money, and each
-        # TronGrid read must be paced, so this is deliberately a small set.
-        addresses = [item["address"] for item in crypto_pay.withdrawable_addresses(key)]
-        if not addresses:
-            await answer(q, "هنوز هیچ آدرسی استفاده نشده است.", True)
-            await render_chain_addresses(q, key)
-            return
-        # Chain reads are blocking HTTP; keep them off the event loop.
-        balances, error = await asyncio.to_thread(
-            crypto_pay.address_balances, key, addresses
-        )
-        await render_chain_addresses(
-            q, key, balances=balances, error=error, checked=addresses
-        )
-        return
-
     if data == "a:settings":
         await render_settings(q)
         return
@@ -1487,7 +1322,7 @@ async def admin_callback(q, context, data: str):
             ]))
             return
         mapping = {
-            "shop":"shop_name",
+            "shop":"shop_name", "card":"card_number", "holder":"card_holder",
             "support":"support_username", "welcome":"welcome_text",
             "joinchannel":"force_join_channel",
             "testinbounds":"test_xui_inbound_ids", "testtraffic":"test_xui_traffic_gb",

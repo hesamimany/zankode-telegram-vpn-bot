@@ -256,22 +256,6 @@ def init_db():
             delivered_config TEXT,
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
             is_gift INTEGER NOT NULL DEFAULT 0,
-            payer_card TEXT,
-            payer_card_bank TEXT,
-            payment_method TEXT NOT NULL DEFAULT 'card',
-            card_id INTEGER,
-            card_number_snapshot TEXT,
-            card_holder_snapshot TEXT,
-            crypto_invoice_id TEXT,
-            crypto_chain TEXT,
-            crypto_asset TEXT,
-            crypto_amount TEXT,
-            crypto_address TEXT,
-            crypto_expected_atoms TEXT,
-            crypto_expires_at TEXT,
-            crypto_network TEXT NOT NULL DEFAULT 'mainnet',
-            crypto_status TEXT,
-            crypto_settled_at TEXT,
             FOREIGN KEY(user_id) REFERENCES users(user_id),
             FOREIGN KEY(service_owner_user_id) REFERENCES users(user_id)
         );
@@ -434,21 +418,6 @@ def init_db():
             is_active INTEGER NOT NULL DEFAULT 1
         );
 
-        -- Card-to-card destination cards. Exactly one row may be active: the
-        -- partial unique index below is the invariant, not a convention.
-        CREATE TABLE IF NOT EXISTS payment_cards(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            card_number TEXT NOT NULL,
-            holder TEXT NOT NULL DEFAULT '',
-            bank TEXT NOT NULL DEFAULT '',
-            note TEXT NOT NULL DEFAULT '',
-            is_active INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_cards_number ON payment_cards(card_number);
-        CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_cards_active ON payment_cards(is_active) WHERE is_active=1;
-
         CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
         CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id);
         CREATE INDEX IF NOT EXISTS idx_stock ON inventory(plan_id,status);
@@ -500,26 +469,6 @@ def init_db():
         ensure_column(c, "users", "test_review_reason", "TEXT")
         ensure_column(c, "users", "wallet_balance", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "orders", "is_gift", "INTEGER NOT NULL DEFAULT 0")
-        # Card-to-card payer proof + frozen destination snapshot. The snapshot
-        # is what the buyer was actually told to pay; editing the card list must
-        # never rewrite it.
-        ensure_column(c, "orders", "payer_card", "TEXT")
-        ensure_column(c, "orders", "payer_card_bank", "TEXT")
-        ensure_column(c, "orders", "payment_method", "TEXT NOT NULL DEFAULT 'card'")
-        ensure_column(c, "orders", "card_id", "INTEGER")
-        ensure_column(c, "orders", "card_number_snapshot", "TEXT")
-        ensure_column(c, "orders", "card_holder_snapshot", "TEXT")
-        # Crypto invoice binding (see zankode/payments/crypto.py).
-        ensure_column(c, "orders", "crypto_invoice_id", "TEXT")
-        ensure_column(c, "orders", "crypto_chain", "TEXT")
-        ensure_column(c, "orders", "crypto_asset", "TEXT")
-        ensure_column(c, "orders", "crypto_amount", "TEXT")
-        ensure_column(c, "orders", "crypto_address", "TEXT")
-        ensure_column(c, "orders", "crypto_expected_atoms", "TEXT")
-        ensure_column(c, "orders", "crypto_expires_at", "TEXT")
-        ensure_column(c, "orders", "crypto_network", "TEXT NOT NULL DEFAULT 'mainnet'")
-        ensure_column(c, "orders", "crypto_status", "TEXT")
-        ensure_column(c, "orders", "crypto_settled_at", "TEXT")
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_expiry ON orders(status,expires_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_service_root ON orders(service_root_order_id,status)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_service_owner ON orders(service_owner_user_id,status,expires_at)")
@@ -2429,16 +2378,6 @@ def create_order(
             root_id = None
             owner_uid = int(uid)
 
-    # Freeze the destination card onto the order. The buyer is told this number;
-    # an admin switching the active card afterwards must not change what an open
-    # order says. Imported lazily: payments.cards reads storage at import time.
-    card: Optional[dict[str, Any]] = None
-    try:
-        from .payments.cards import active_card
-        card = active_card()
-    except Exception:                       # pragma: no cover - defensive
-        log.warning("could not read the active payment card", exc_info=True)
-
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
@@ -2449,15 +2388,13 @@ def create_order(
                 status,created_at,updated_at,duration_days,purchased_at,service_activated_at,expires_at,
                 time_source,renew_parent_order_id,service_root_order_id,service_owner_user_id,
                 provision_mode_snapshot,xui_inbound_ids_snapshot,xui_traffic_gb_snapshot,xui_ip_limit_snapshot,
-                is_gift,payment_method,card_id,card_number_snapshot,card_holder_snapshot
-            ) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                is_gift
+            ) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
             uid, plan["id"], plan["title"], plan["price"], plan["price"],
             AWAIT_RECEIPT, n, n, duration, None, None, None,
             None, renew_parent_order_id, root_id, owner_uid,
-            mode, inbounds, traffic, ip_limit, 1 if is_gift else 0,
-            "card", card["id"] if card else None,
-            card["card_number"] if card else "", card["holder"] if card else "",
+            mode, inbounds, traffic, ip_limit, 1 if is_gift else 0
         )
         )
 
@@ -2515,126 +2452,6 @@ def user_orders(uid: int):
         return c.execute(
             "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)
         ).fetchall()
-
-# ======================== Payment method, payer card, crypto ========================
-# Card-to-card needs one extra fact the old flow never captured: the *payer's*
-# own card, so an admin can match the incoming transfer instead of guessing
-# between two receipts of the same amount. Crypto needs the invoice binding.
-
-def set_payer_card(oid: int, card_number: str, bank: str = "") -> bool:
-    """Attach the payer's card to an open order, once.
-
-    Guarded on the empty value so a later message cannot overwrite the card the
-    buyer already committed to; the admin needs the one that produced the money.
-    """
-    with db() as c:
-        cur = c.execute(
-            "UPDATE orders SET payer_card=?,payer_card_bank=?,updated_at=? "
-            "WHERE id=? AND status IN (?,?) AND COALESCE(payer_card,'')=''",
-            (str(card_number or "")[:32], str(bank or "")[:60], now(), oid,
-             AWAIT_RECEIPT, REJECTED)
-        )
-        return cur.rowcount == 1
-
-
-def set_payment_method(oid: int, method: str) -> bool:
-    with db() as c:
-        cur = c.execute(
-            "UPDATE orders SET payment_method=?,updated_at=? WHERE id=? AND status IN (?,?)",
-            (str(method or "card")[:16], now(), oid, AWAIT_RECEIPT, REJECTED)
-        )
-        return cur.rowcount == 1
-
-
-def set_order_crypto_invoice(
-    oid: int,
-    *,
-    invoice_id: str,
-    chain: str,
-    network: str,
-    asset: str,
-    amount: str,
-    address: str,
-    expected_atoms: int,
-    expires_at: str,
-) -> bool:
-    """Bind (or re-bind, after an expiry) a crypto invoice to an open order.
-
-    The network is stored with the binding: an invoice created on a testnet must
-    never be presented as a mainnet payment (or vice versa) if the environment
-    changes while the order is still open.
-    """
-    with db() as c:
-        cur = c.execute(
-            "UPDATE orders SET payment_method='crypto',crypto_invoice_id=?,crypto_chain=?,"
-            "crypto_network=?,crypto_asset=?,crypto_amount=?,crypto_address=?,"
-            "crypto_expected_atoms=?,crypto_expires_at=?,crypto_status='pending',"
-            "crypto_settled_at=NULL,updated_at=? "
-            "WHERE id=? AND status IN (?,?)",
-            (invoice_id, chain, str(network or "mainnet")[:16], asset, str(amount), address,
-             str(int(expected_atoms)), str(expires_at or ""), now(), oid,
-             AWAIT_RECEIPT, REJECTED)
-        )
-        return cur.rowcount == 1
-
-
-def set_crypto_status(oid: int, status: str) -> bool:
-    """Persist the last observed crypto status. True when it actually changed,
-    so the user is told once instead of on every watcher pass."""
-    value = str(status or "")[:24]
-    with db() as c:
-        row = c.execute(
-            "SELECT crypto_status FROM orders WHERE id=?", (oid,)
-        ).fetchone()
-        previous = str(row["crypto_status"] or "") if row else ""
-        if previous == value:
-            return False
-        c.execute(
-            "UPDATE orders SET crypto_status=?,updated_at=? WHERE id=?", (value, now(), oid)
-        )
-        return True
-
-
-def crypto_open_orders() -> list:
-    """Orders whose crypto invoice still needs a settlement pass.
-
-    Selected by the *invoice* state, not the order state: a payment that lands
-    on an order that was cancelled in the meantime must still be seen, so it can
-    be escalated to a human instead of vanishing.
-    """
-    with db() as c:
-        return c.execute(
-            "SELECT * FROM orders WHERE COALESCE(crypto_invoice_id,'')<>'' "
-            "AND COALESCE(crypto_status,'pending') NOT IN "
-            "('paid','overpaid','expired','expired_paid','cancelled','refunded') "
-            "ORDER BY id"
-        ).fetchall()
-
-
-def crypto_settled_orders(limit: int = 20) -> list:
-    with db() as c:
-        return c.execute(
-            "SELECT * FROM orders WHERE COALESCE(crypto_invoice_id,'')<>'' "
-            "AND crypto_status IN ('paid','overpaid') ORDER BY id DESC LIMIT ?",
-            (int(limit),)
-        ).fetchall()
-
-
-def approve_crypto_order(oid: int, *, chain: str, amount: str) -> bool:
-    """Mark a chain-confirmed crypto order paid. Atomic on the open status, so a
-    duplicate watcher pass can never approve (and therefore deliver) twice."""
-    stamp = now()
-    with db() as c:
-        cur = c.execute(
-            "UPDATE orders SET status=?,approved_at=?,purchased_at=COALESCE(purchased_at,?),"
-            "time_source=COALESCE(time_source,'server-tehran'),crypto_chain=?,"
-            "crypto_status='paid',crypto_settled_at=?,updated_at=? "
-            "WHERE id=? AND status IN (?,?)",
-            (APPROVED, stamp, stamp, str(chain or "")[:16], stamp, stamp, oid,
-             AWAIT_RECEIPT, REJECTED)
-        )
-        return cur.rowcount == 1
-
 
 def account_stats(uid: int) -> dict[str, Any]:
     with db() as c:

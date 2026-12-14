@@ -1,7 +1,7 @@
 # Zankode Telegram VPN bot — deployed by Dokploy as its own stack.
 #
 # Dokploy: project "gateway" / environment "production" / compose "zankode-bot"
-# appName "zankode" -> stack "zankode-9wtaeg", service "zankode-9wtaeg_bot".
+# appName "zankode" -> stack "zankode", service "zankode_bot".
 #
 # The image is built by .github/workflows/publish-image.yml on push to main and
 # the deploy workflow triggers this stack's Dokploy webhook once the image
@@ -11,27 +11,8 @@
 # gateway-edge stack (hesamimany/happypaste-gateway). This stack only joins its
 # network, so the bot can reach the panel API and its Postgres.
 #
-# ---------------------------------------------------------------- env sources
-# There are two, on purpose, and each variable must live in exactly one:
-#
-#  1. /opt/gateway/zankode.env (host file, bind-mounted read-only)
-#     Existing secrets: BOT_TOKEN, ADMIN_USER_ID, DB_FILE / DB_DSN, XUI_*.
-#     Sourced by the command below, so it wins for any name it also defines.
-#
-#  2. Dokploy's environment tab (the compose service's "env" field)
-#     The payment configuration: PAYMENTS_*. Dokploy writes that to a .env file
-#     next to this compose file (createEnvFile=true) and docker interpolates it
-#     into the `environment:` block below — which is what actually puts a
-#     variable inside the container.
-#
-# Why the interpolation is not optional: a variable added only to Dokploy's
-# environment tab reaches docker's substitution step and nothing else. Without an
-# `environment:` entry the container never sees it, silently. Adding it to the
-# host file instead would work but requires SSH to the node.
-#
-# The `:-` defaults matter: an unset value becomes an empty string instead of a
-# compose error, and the bot treats an empty xpub as "chain not configured", so a
-# bad env disables crypto rather than breaking startup.
+# Required host file (never committed):
+#   /opt/gateway/zankode.env   BOT_TOKEN, ADMIN_USER_ID, DATABASE_URL, XUI_*
 
 services:
   bot:
@@ -41,19 +22,6 @@ services:
       - sh
       - -c
       - set -a; . /run/secrets/zankode.env; set +a; exec python main.py
-    environment:
-      PAYMENTS_NETWORK: ${PAYMENTS_NETWORK:-mainnet}
-      PAYMENTS_TRON_XPUB: ${PAYMENTS_TRON_XPUB:-}
-      PAYMENTS_EVM_XPUB_BSC: ${PAYMENTS_EVM_XPUB_BSC:-}
-      PAYMENTS_EVM_XPUB_POLYGON: ${PAYMENTS_EVM_XPUB_POLYGON:-}
-      PAYMENTS_EVM_XPUB_ETHEREUM: ${PAYMENTS_EVM_XPUB_ETHEREUM:-}
-      PAYMENTS_TRONGRID_API_KEY: ${PAYMENTS_TRONGRID_API_KEY:-}
-      PAYMENTS_TRONSCAN_API_KEY: ${PAYMENTS_TRONSCAN_API_KEY:-}
-      PAYMENTS_RPC_BSC: ${PAYMENTS_RPC_BSC:-}
-      PAYMENTS_RPC_POLYGON: ${PAYMENTS_RPC_POLYGON:-}
-      PAYMENTS_RPC_ETHEREUM: ${PAYMENTS_RPC_ETHEREUM:-}
-      # Must sit on the mounted volume; app.py logs an error at startup if not.
-      PAYMENTS_DB_URL: ${PAYMENTS_DB_URL:-sqlite:////data/payments.db}
     volumes:
       - zankode-data:/data
       - /opt/gateway/zankode.env:/run/secrets/zankode.env:ro

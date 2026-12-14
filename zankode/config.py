@@ -71,11 +71,6 @@ DEFAULTS = {
     "test_xui_traffic_gb": "1",
     "test_xui_days": "1",
     "test_xui_ip_limit": "1",
-    "crypto_enabled": "0",
-    "crypto_chains": "tron",
-    "crypto_usdt_toman": "0",
-    "crypto_invoice_ttl_minutes": "30",
-    "crypto_rate_updated_at": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
     "user_icon_shop": "",
@@ -169,9 +164,6 @@ TEST_REFERRAL_TARGET = 2
 IRAN_TZ = ZoneInfo("Asia/Tehran")
 EXPIRY_WARNING_DAYS = 3
 OPERATIONS_CHECK_SECONDS = 15 * 60
-# Crypto watcher cadence. A payment is credited only after the chain's own
-# confirmation window, so polling faster than the block time buys nothing.
-CRYPTO_WATCH_SECONDS = 20
 
 # Preserve PTB's original class before wrapping it with the UI factory.
 _TelegramInlineKeyboardButton = InlineKeyboardButton

@@ -52,7 +52,6 @@ CAP_XUI = "xui.manage"
 CAP_SETTINGS = "settings.manage"
 CAP_BACKUP = "backup.run"
 CAP_ADMINS = "admins.manage"
-CAP_PAYMENTS = "payments.manage"
 
 # Longest prefix wins, so "a:testreviews:" (panel) beats "a:test" (settings).
 CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
@@ -100,16 +99,6 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     ),
     CAP_BACKUP: ("a:backup",),
     CAP_ADMINS: ("a:admins", "a:arole:", "a:agrant:", "a:arevoke:"),
-    # Card-to-card destination cards + crypto invoices. Prefix order matters
-    # only for readability; resolution is longest-prefix-wins.
-    CAP_PAYMENTS: (
-        "a:pay", "a:cards", "a:cardsadd", "a:card:", "a:cardact:",
-        "a:carddel:", "a:carddelok:", "a:cardedit:",
-        "a:crypto", "a:cryptochain:", "a:cryptotoggle", "a:cryptorate",
-        "a:cryptottl", "a:cryptoseed", "a:cryptorefresh",
-        # Withdrawal destination + address list for manual withdrawal.
-        "a:paywithdraw", "a:paywithdrawset:", "a:payaddrs:",
-    ),
 }
 
 _PREFIX_TO_CAP: dict[str, str] = {
@@ -127,7 +116,6 @@ SUPPORT_CAPABILITIES = frozenset({
 ADMIN_CAPABILITIES = SUPPORT_CAPABILITIES | frozenset({
     CAP_WALLET_ADJUST, CAP_MODERATE, CAP_PLANS, CAP_STOCK,
     CAP_COUPONS, CAP_BROADCAST, CAP_REPORTS, CAP_EXPORTS,
-    CAP_PAYMENTS,
 })
 
 ROLE_CAPABILITIES: dict[str, frozenset[str]] = {
@@ -174,12 +162,6 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "xui_set_quota": CAP_XUI,
     "ticket_reply": CAP_TICKETS,
     "broadcast": CAP_BROADCAST,
-    "card_add": CAP_PAYMENTS,
-    "card_edit": CAP_PAYMENTS,
-    "crypto_rate": CAP_PAYMENTS,
-    "crypto_ttl": CAP_PAYMENTS,
-    "crypto_seedpool": CAP_PAYMENTS,
-    "crypto_withdraw": CAP_PAYMENTS,
 }
 
 

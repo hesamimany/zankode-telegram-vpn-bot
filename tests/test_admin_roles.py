@@ -145,8 +145,6 @@ class GateTests(_RoleTestBase):
             "a:plans", "a:padd", "a:stock", "a:coupons", "a:reports",
             "a:walletadj:5", "a:ublock:5",
             "a:settings", "a:xui", "a:backup", "a:admins",
-            # Where money lands is an operations decision, not a support one.
-            "a:pay", "a:cards", "a:crypto", "a:cryptorate", "a:cardact:1",
         ):
             self.assertFalse(roles.can(SUPPORT_ID, data), data)
 
@@ -155,13 +153,6 @@ class GateTests(_RoleTestBase):
             "a:plans", "a:padd", "a:stock", "a:coupons", "a:broadcast",
             "a:exports", "a:walletadj:5", "a:ublock:5", "a:targetseg:vip",
             "a:reports", "a:report:today",
-            # Payment configuration belongs to the operational role.
-            "a:pay", "a:cards", "a:cardsadd", "a:card:1", "a:cardact:1",
-            "a:carddel:1", "a:carddelok:1", "a:cardedit:1:holder",
-            "a:crypto", "a:cryptochain:tron", "a:cryptorate",
-            "a:cryptottl", "a:cryptoseed:tron", "a:cryptorefresh",
-            "a:paywithdraw", "a:paywithdrawset:tron", "a:payaddrs:tron",
-            "a:payaddrs:tron:bal",
         ):
             self.assertTrue(roles.can(ADMIN_ID, data), data)
         for data in ("a:settings", "a:fj", "a:set:auto", "a:xui", "a:backup", "a:admins"):
@@ -183,12 +174,6 @@ class GateTests(_RoleTestBase):
         self.assertFalse(roles.can_action(SUPPORT_ID, "setting"))
         self.assertFalse(roles.can_action(SUPPORT_ID, "xui_new_client"))
         self.assertTrue(roles.can_action(ADMIN_ID, "broadcast"))
-        self.assertTrue(roles.can_action(ADMIN_ID, "card_add"))
-        self.assertTrue(roles.can_action(ADMIN_ID, "crypto_rate"))
-        self.assertTrue(roles.can_action(ADMIN_ID, "crypto_withdraw"))
-        self.assertFalse(roles.can_action(SUPPORT_ID, "card_add"))
-        self.assertFalse(roles.can_action(SUPPORT_ID, "crypto_seedpool"))
-        self.assertFalse(roles.can_action(SUPPORT_ID, "crypto_withdraw"))
         self.assertFalse(roles.can_action(ADMIN_ID, "setting"))
         self.assertTrue(roles.can_action(OWNER_ID, "setting"))
         self.assertFalse(roles.can_action(OWNER_ID, "unknown_action"))
@@ -211,7 +196,6 @@ class KeyboardFilterTests(_RoleTestBase):
         self.assertNotIn("a:plans", seen)
         self.assertNotIn("a:settings", seen)
         self.assertNotIn("a:usericons", seen)
-        self.assertNotIn("a:pay", seen)
         # The user-namespace exit button must survive filtering.
         self.assertIn("u:home", seen)
         # Everything admin-side still visible must actually be allowed.
@@ -222,7 +206,6 @@ class KeyboardFilterTests(_RoleTestBase):
     def test_admin_menu_hides_owner_only_buttons(self):
         seen = self._callbacks(ui.admin_kb(ADMIN_ID))
         self.assertIn("a:plans", seen)
-        self.assertIn("a:pay", seen)
         self.assertNotIn("a:settings", seen)
         more = self._callbacks(ui.admin_more_kb(ADMIN_ID))
         self.assertIn("a:broadcast", more)
