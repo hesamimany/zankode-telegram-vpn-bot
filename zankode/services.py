@@ -12,6 +12,7 @@ from .notify import notify_admins, notify_admins_photo
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
+from .payments import crypto as crypto_pay
 
 async def notify_referral_qualified(
     context: ContextTypes.DEFAULT_TYPE,
@@ -323,6 +324,27 @@ async def operations_watch_loop(app: Application):
         except Exception:
             log.exception("operations_watch_loop error")
         await asyncio.sleep(OPERATIONS_CHECK_SECONDS)
+
+async def crypto_watch_loop(app: Application):
+    """Poll the enabled chains and settle paid crypto orders.
+
+    Runs inside the bot process so a single container is enough. Every step is
+    guarded: an RPC outage or a database hiccup must never kill the loop, and
+    must never be read as "nobody paid".
+    """
+    while True:
+        try:
+            if crypto_pay.enabled_flag() and crypto_pay.enabled_chains():
+                stats = await asyncio.to_thread(crypto_pay.run_pass)
+                if stats.get("transfers"):
+                    log.info("crypto watcher pass: %s", stats)
+                await crypto_pay.settle_pending_orders(app)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("crypto_watch_loop error")
+        await asyncio.sleep(CRYPTO_WATCH_SECONDS)
+
 
 async def answer(q, text: str = "", alert: bool = False):
     try:

@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Application bootstrap and Telegram handler registration."""
 
+import os
+
 from . import config as cfg
 from .config import *
 from .utils import validate_config
@@ -9,7 +11,12 @@ from .storage import (
     recover_incomplete_gift_redemptions, setting,
 )
 from .rtlbot import RTLBot
-from .services import operations_watch_loop
+from .services import operations_watch_loop, crypto_watch_loop
+from .payments.cards import ensure_legacy_card
+from .payments.crypto import enabled_chains as crypto_enabled_chains
+from .payments.crypto import persistence_warning as crypto_persistence_warning
+from .payments.crypto import settings_summary as crypto_settings_summary
+from .payments.crypto import crypto_db_url
 from .forcejoin import on_chat_member_update
 from .handlers.commands import (
     start, cmd_account, cmd_emoji, cmd_ref, cmd_id, cmd_admin, cmd_cancel, cmd_backup,
@@ -113,6 +120,15 @@ async def post_init(app: Application):
     # Maintenance must start even if an optional Telegram startup call fails.
     if "operations_task" not in app.bot_data:
         app.bot_data["operations_task"] = asyncio.create_task(operations_watch_loop(app), name="operations-watch")
+    # The crypto watcher is its own task: a slow chain RPC must never delay
+    # receipts, deliveries or reports.
+    if "crypto_task" not in app.bot_data:
+        app.bot_data["crypto_task"] = asyncio.create_task(crypto_watch_loop(app), name="crypto-watch")
+        if setting("crypto_enabled", "0") == "1" and not crypto_enabled_chains():
+            log.warning(
+                "crypto payments are enabled in the panel but no chain is ready "
+                "(missing xpub in .env); buyers will not be offered crypto"
+            )
 
     try:
         # Only /start is visible in Telegram's command menu.
@@ -126,13 +142,14 @@ async def post_init(app: Application):
         log.warning("post_init telegram call failed; maintenance loop is still active")
 
 async def _stop_operations_task(app: Application):
-    task = app.bot_data.get("operations_task")
-    if task and not task.done():
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    for key in ("operations_task", "crypto_task"):
+        task = app.bot_data.get(key)
+        if task and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 async def post_stop(app: Application):
@@ -157,6 +174,31 @@ def main():
     init_db()
     database_integrity_check()
     recover_stale_reservations()
+    # Import a pre-existing single card setting into the card table once, so an
+    # upgraded shop keeps taking card-to-card payments.
+    if ensure_legacy_card():
+        log.info("imported the legacy card setting as the first payment card")
+    warning = crypto_persistence_warning()
+    if warning:
+        log.error("crypto payments: %s", warning)
+    # One masked line, so an operator (or a deploy check) can tell from the logs
+    # whether the payment env actually reached the container. Values are never
+    # printed: an xpub is watch-only but a leaked API key is still a leaked key.
+    try:
+        summary = crypto_settings_summary()
+        log.info(
+            "crypto config: network=%s enabled=%s chains=%s rate=%s invoice_db=%s "
+            "trongrid_key=%s tronscan_key=%s",
+            summary["network"],
+            "on" if summary["enabled"] else "off",
+            ",".join(summary["enabled_chains"]) or "none",
+            summary["rate"] or "unset",
+            crypto_db_url(),
+            "set" if os.getenv("PAYMENTS_TRONGRID_API_KEY", "").strip() else "MISSING",
+            "set" if os.getenv("PAYMENTS_TRONSCAN_API_KEY", "").strip() else "MISSING",
+        )
+    except Exception:                        # pragma: no cover - never block startup
+        log.exception("could not summarise the crypto configuration")
     recovered_gifts = recover_incomplete_gift_redemptions()
     if recovered_gifts:
         log.warning("Recovered %s crash-interrupted gift redemption(s)", recovered_gifts)

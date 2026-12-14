@@ -3,6 +3,18 @@
 ## Unreleased
 
 ### Added
+- Card-to-card payments are now a managed section instead of two flat settings: a `payment_cards` table with add / edit / delete / activate, **🏦 پرداختها → 🏦 کارتهای پرداخت** in the admin panel, and exactly one active card enforced by a partial unique index. Deleting the active card promotes the oldest remaining one, and an upgraded shop imports its old `card_number` setting as the first card automatically.
+- Buyers now send **their own card number** as the first step of a card-to-card payment, before the invoice is shown. The number is validated (16 digits + Luhn) and stored on the order, so an admin can match an incoming transfer instead of guessing between two receipts of the same amount. The invoice screen shows the card masked (BIN + last four); the receipt review screen shows it in full.
+- Orders freeze the destination card they displayed (`card_id` / `card_number_snapshot` / `card_holder_snapshot`), so switching the active card or editing the card list cannot redirect a payment someone already made.
+- Crypto (USDT) payments on Tron, BNB Smart Chain, Polygon and Ethereum, built on the published `payments-core` package (installed from PyPI, not vendored): per-invoice deposit addresses derived from an xpub, a background chain watcher, exactly-once crediting and confirmation gating. Buyers choose **💠 پرداخت با ارز دیجیتال**, pick a network, and get the exact amount, address and deadline; a chain-confirmed payment approves and delivers the order automatically.
+- `PAYMENTS_NETWORK=testnet` selects the core's whole testnet registry (Tron Nile, BSC testnet, Sepolia, Amoy), so the pipeline can be exercised end to end with worthless tokens before real money. Every invoice records the network it was created on, a testnet invoice is labelled **🧪 TESTNET** on the buyer's screen, and a chain without a token contract is never offered.
+- Admin **💠 پرداخت با ارز دیجیتال** screen: enable/disable, Toman-per-USDT rate (manual entry plus a one-click refresh from a public exchange feed), invoice deadline, per-network toggles, and address-pool seeding with live pool counts. Gated by a new `payments.manage` capability (owner + admin, not support).
+- **🏦 آدرس برداشت** screen: a withdrawal destination per chain, checksum-validated (Tron base58check, EVM EIP-55) and re-editable at any time, plus the copyable list of deposit addresses with their state and an on-demand balance read (USDT + native) for the addresses that have actually been used. Withdrawal itself stays manual — the bot holds no signing key, and a test asserts nothing in the bot glue touches the sweeper.
+- BEP20 (BNB Smart Chain) USDT is verified end to end before being offered: `chain_id=56` and `decimals()=18` are read off the live chain (a 6-vs-18 slip misprices every invoice by 12 orders of magnitude) and the pricing path is asserted at the atom level.
+- `docs/payments.md` documents both flows, the environment variables for xpubs/RPC, the address-pool requirement on Tron, and the testnet ladder before taking real money.
+- `scripts/install-payments-env.sh` appends the payment variables to the production env file idempotently: backs up first, drops any previous `PAYMENTS_*` lines, refuses a block missing a required key or a host without the file, then forces the service so the container re-reads it.
+- The bot logs an error at startup when the invoice database is outside the container's `/data` volume — otherwise every redeploy deletes the invoices while orders still reference them, and a new invoice can re-lease an address that already holds money.
+- `scripts/crypto_wallet_setup.py` generates a dedicated 24-word seed offline and prints only the watch-only xpubs plus the deposit addresses to pre-fund. It refuses to overwrite an existing seed (a silent replacement would orphan every funded address) and never prints the seed itself; derivation is delegated to `payments_core.keys` so there is one implementation of it.
 - Three-tier admin roles (`owner` / `admin` / `support`) stored in a new `admins` table, with promotion and revocation from the user profile (**🛡 تعیین نقش مدیریتی**) and an owner-only **🛡 مدیران** roster. `ADMIN_USER_ID` stays the immutable owner; granted roles take effect immediately and are revoked on the next callback.
 - One capability gate for the whole `a:` namespace plus a matching keyboard filter, so a support user sees and can press only customer-ops screens (receipts, tickets, wallet top-ups, user lookup); sales figures, pricing, broadcast, exports, settings, 3X-UI and backups stay with admin/owner.
 - Admin work items fan out by capability (`notify_admins`) instead of always landing in the owner's chat: receipts, ticket media, manual-delivery prompts and low-stock alerts reach every role that can act on them, and staged text-entry prompts are delivered to the admin who started the flow.
@@ -10,6 +22,9 @@
 - Bulk inbound update per plan: **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies one inbound set to every live 3X-UI client of the plan (attach missing, detach previous), updates the local mapping, and updates the plan default for future purchases.
 
 ### Fixed
+- Wallet top-up screens and the settings page read the active card from the card table instead of the legacy `card_number` setting, so they can no longer show a card the panel does not list.
+- The settings screen no longer offers a free-text "card number" / "card holder" field: card changes go through the card section, which keeps one source of truth and a full edit history in `audit`.
+- A crypto payment that lands on an order cancelled in the meantime is escalated to an admin with the chain and amount instead of being dropped by the settlement pass.
 - A blocked admin no longer keeps panel access: the block check now runs before the admin namespace instead of after it.
 - CSV exports, order receipts and delivery notifications go to the admin who requested them instead of the owner's chat.
 - Background events (XUI provisioning failures, delivery persistence, bulk inbound updates) record the real actor or `NULL` in `audit` instead of attributing the action to the owner.
@@ -17,6 +32,10 @@
 - When no subscription template is configured, delivered panel links have their profile name rewritten to the shop name instead of the panel client email.
 
 ### Testing
+- `tests/test_payment_cards.py` covers card validation (Persian digits, Luhn, BIN), CRUD, the single-active-card invariant, promotion on delete, the legacy-setting import, the frozen per-order card snapshot and the set-once payer card.
+- `tests/test_crypto_payments.py` covers Toman→USDT conversion (including round-up and a missing rate), invoice binding, address uniqueness, settlement at most once, the confirmation window, the dust floor, expiry notification and escalation of a payment on a cancelled order.
+- `tests/test_crypto_withdrawal.py` covers address validation for both chains (checksum enforced, wrong chain refused), the per-chain withdrawal setting, BEP20's 18-decimal atom count including a value past int64, balance-response mapping, the rule that a failed read is reported instead of shown as zero, and the guard that no auto-sweep is wired in.
+- `tests/test_crypto_payments.py` also guards the package boundary: no vendored core directory may reappear, imports must resolve outside the repo, thresholds are read as whole USDT, and both the legacy atom setting and a seed pasted into an xpub field are rejected.
 - New suites cover plan capacity accounting and the user-facing leakage of panel identifiers.
 - `tests/test_admin_roles.py` covers the capability map (including a guard that every `a:` callback literal in `handlers/admin.py` resolves to a capability), role storage and owner immutability, the gate for all three roles, menu/gate agreement, and notification fan-out.
 

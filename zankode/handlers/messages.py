@@ -9,6 +9,10 @@ from ..roles import CAP_TICKETS, can_action
 from ..notify import notify_admins_copy
 from ..ui import *
 from ..ui import _user_icon_setting_key
+from ..payments import crypto as crypto_pay
+from ..payments.cards import (
+    add_card, bank_for, get_card, parse_card_input, update_card,
+)
 from ..services import *
 from ..forcejoin import invalidate, parse_channel
 from .xuiactions import email_for
@@ -200,9 +204,8 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await m.reply_text(
             f"💳 <b>شارژ حساب #{tid}</b>\n\n"
             f"💰 مبلغ: <b>{money(amount)}</b>\n"
-            f"💳 کارت: <code>{esc(setting('card_number'))}</code>\n"
-            f"👤 به نام: <b>{esc(setting('card_holder'))}</b>\n\n"
-            "بعد از واریز، عکس فیش را همینجا ارسال کن.",
+            f"{active_card_block()}\n\n"
+            "بعد از واریز، عکس فیش را همین‌جا ارسال کن.",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([
                 [user_button("❌ انصراف", callback_data="u:cancel", style="danger")]
@@ -243,6 +246,50 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             audit(u.id, "coupon_use", str(oid))
         else:
             await m.reply_text(f"❌ {msg}\nکد دیگری بفرست یا از دکمه انصراف استفاده کن.")
+        return
+
+    if a and a["action"] == "payer_card":
+        # Step zero of a card-to-card payment: the payer's own card, so an admin
+        # can match the incoming transfer to this order.
+        oid = to_int(a["payload"] or "")
+        o = get_order(oid) if oid is not None else None
+        if not o or int(o["user_id"]) != u.id:
+            clear_action(u.id)
+            await m.reply_text("سفارش معتبر نیست.", reply_markup=main_kb(u.id))
+            return
+        if o["status"] not in (AWAIT_RECEIPT, REJECTED):
+            clear_action(u.id)
+            await m.reply_text("این سفارش دیگر نیاز به پرداخت ندارد.", reply_markup=main_kb(u.id))
+            return
+        if not m.text:
+            await m.reply_text("شماره کارت را به صورت متن بفرست (۱۶ رقم).")
+            return
+        number, error = parse_card_input(m.text)
+        if number is None:
+            # Keep the staged action so a typo is one retry, not a restart.
+            await m.reply_text(
+                f"❌ {error}\nشماره کارت را دوباره بفرست یا /cancel را بزن."
+            )
+            return
+        bank = bank_for(number)
+        if not set_payer_card(int(o["id"]), number, bank):
+            # Already captured (double message) or the order moved on.
+            current = get_order(int(o["id"]))
+            if not current or not str(current["payer_card"] or ""):
+                clear_action(u.id)
+                await m.reply_text(
+                    "⚠️ وضعیت سفارش تغییر کرده؛ دوباره از سفارش‌ها بازش کن.",
+                    reply_markup=main_kb(u.id),
+                )
+                return
+        clear_action(u.id)
+        audit(u.id, "payer_card_set", f"order={o['id']};{number[-4:]}")
+        order = get_order(int(o["id"]))
+        await m.reply_text(
+            premium_html(payment_text(order)),
+            parse_mode="HTML",
+            reply_markup=payment_kb(int(o["id"])),
+        )
         return
 
     if a and a["action"] == "support":
@@ -778,12 +825,141 @@ async def admin_action(update, context, a) -> bool:
             ]])
         ); return True
 
+    if name == "card_add":
+        if not m.text or not m.text.strip():
+            return True
+        parts = [p.strip() for p in re.split(r"[|\n,]", m.text) if p.strip()]
+        number, error = parse_card_input(parts[0] if parts else "")
+        if number is None:
+            await m.reply_text(f"❌ {error}\nدوباره بفرست یا /cancel را بزن.")
+            return True
+        holder = parts[1] if len(parts) > 1 else ""
+        if not holder:
+            await m.reply_text(
+                "نام صاحب کارت را هم بفرست.\nقالب: <code>شماره کارت | نام صاحب کارت | بانک</code>",
+                parse_mode="HTML",
+            )
+            return True
+        bank = parts[2] if len(parts) > 2 else bank_for(number)
+        card_id, error = add_card(number, holder, bank=bank, actor=aid)
+        if card_id is None:
+            await m.reply_text(f"❌ {error}")
+            return True
+        clear_action(aid)
+        audit(aid, "card_add", f"card={card_id}")
+        await m.reply_text(
+            "✅ کارت اضافه شد.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("💳 کارت‌های پرداخت", callback_data="a:cards")
+            ]]),
+        )
+        return True
+
+    if name == "card_edit":
+        cid_raw, _, field = payload.partition(":")
+        card = get_card(to_int(cid_raw) if cid_raw else None)
+        if not card or field not in {"holder", "bank", "note"}:
+            clear_action(aid)
+            return True
+        if not m.text or not m.text.strip():
+            return True
+        ok, error = update_card(card["id"], **{field: m.text.strip()}, actor=aid)
+        if not ok:
+            await m.reply_text(f"❌ {error}")
+            return True
+        clear_action(aid)
+        await m.reply_text(
+            "✅ ذخیره شد.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("💳 کارت", callback_data=f"a:card:{card['id']}")
+            ]]),
+        )
+        return True
+
+    if name == "crypto_rate":
+        value = to_int(m.text or "")
+        if value is None or not (1_000 <= value <= 100_000_000):
+            await m.reply_text("یک عدد معتبر بفرست: قیمت هر تتر به تومان (بین ۱٫۰۰۰ تا ۱۰۰٫۰۰۰٫۰۰۰).")
+            return True
+        set_setting("crypto_usdt_toman", str(value))
+        set_setting("crypto_rate_updated_at", now())
+        clear_action(aid)
+        audit(aid, "crypto_rate", str(value))
+        await m.reply_text(
+            f"✅ نرخ ذخیره شد: {money(value)} برای هر تتر",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
+            ]]),
+        )
+        return True
+
+    if name == "crypto_ttl":
+        value = to_int(m.text or "")
+        if value is None or not (crypto_pay.MIN_TTL_MINUTES <= value <= crypto_pay.MAX_TTL_MINUTES):
+            await m.reply_text(
+                f"عددی بین {crypto_pay.MIN_TTL_MINUTES} تا {crypto_pay.MAX_TTL_MINUTES} دقیقه بفرست."
+            )
+            return True
+        set_setting("crypto_invoice_ttl_minutes", str(value))
+        clear_action(aid)
+        audit(aid, "crypto_ttl", str(value))
+        await m.reply_text(
+            f"✅ مهلت پرداخت فاکتور کریپتو: {value} دقیقه",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
+            ]]),
+        )
+        return True
+
+    if name == "crypto_withdraw":
+        chain_key = (payload or "").strip().lower()
+        if not m.text or not m.text.strip():
+            return True
+        ok, error = crypto_pay.set_withdraw_address(chain_key, m.text.strip(), actor=aid)
+        if not ok:
+            # Keep the staged action: a mistyped address is one retry, not a restart.
+            await m.reply_text(
+                f"❌ {error}\nآدرس را دوباره بفرست یا /cancel را بزن.",
+                parse_mode="HTML",
+            )
+            return True
+        clear_action(aid)
+        await m.reply_text(
+            "✅ آدرس مقصد برداشت ذخیره شد:\n"
+            f"<code>{esc(crypto_pay.withdraw_address(chain_key))}</code>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🏦 برداشت‌ها", callback_data="a:paywithdraw")
+            ]]),
+        )
+        return True
+
+    if name == "crypto_seedpool":
+        chain_key = (payload or "").strip().lower()
+        count = to_int(m.text or "")
+        if count is None or not (1 <= count <= 100):
+            await m.reply_text("تعدادی بین ۱ تا ۱۰۰ بفرست.")
+            return True
+        created, error = crypto_pay.seed_address_pool(chain_key, count)
+        clear_action(aid)
+        if error:
+            await m.reply_text(f"❌ {error}")
+            return True
+        audit(aid, "crypto_seed_pool", f"{chain_key};{created}")
+        await m.reply_text(
+            f"✅ {created} آدرس جدید برای {crypto_pay.chain_label(chain_key)} ساخته شد.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
+            ]]),
+        )
+        return True
+
     if name == "setting":
         if not m.text or not m.text.strip():
             return True
 
         allowed = {
-            "shop_name", "card_number", "card_holder", "support_username", "welcome_text",
+            "shop_name", "support_username", "welcome_text",
             "unpaid_order_expiry_hours", "test_low_stock_threshold",
             "lost_customer_days", "vip_min_purchases",
             "force_join_channel",
