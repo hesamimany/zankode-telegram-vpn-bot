@@ -382,6 +382,67 @@ class CryptoPersistenceTest(unittest.IsolatedAsyncioTestCase):
         os.environ["PAYMENTS_DB_URL"] = "sqlite:////app/payments.db"
         self.assertEqual(crypto_pay.persistence_warning(), "")
 
+    def _with_bot_db(self, backend: str, dsn_value: str):
+        """Run with the bot's own DB backend/DSN set, then restore."""
+        saved = {k: os.environ.get(k) for k in ("DB_BACKEND", "DB_DSN")}
+        os.environ.pop("PAYMENTS_DB_URL", None)
+        os.environ["DB_BACKEND"] = backend
+        os.environ["DB_DSN"] = dsn_value
+        return saved
+
+    def _restore(self, saved):
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    async def test_ledger_lands_on_the_bot_postgres_by_default(self):
+        """Production runs on Postgres; the ledger must not be a second store.
+
+        Only the database name changes, so the credentials are not duplicated in
+        a second env var. The driver is explicit because a bare postgresql://
+        makes SQLAlchemy pick psycopg2, which the image does not ship.
+        """
+        saved = self._with_bot_db(
+            "postgres", "postgresql://xui:secret@db:5432/zankode")
+        try:
+            self.assertEqual(
+                crypto_pay.crypto_db_url(),
+                "postgresql+psycopg://xui:secret@db:5432/payments",
+            )
+            self.assertEqual(crypto_pay.persistence_warning(), "",
+                             "a server-backed ledger is persistent by definition")
+        finally:
+            self._restore(saved)
+
+    async def test_ledger_dsn_keeps_connection_parameters(self):
+        saved = self._with_bot_db(
+            "postgres", "postgresql://xui:pw@db:5432/zankode?sslmode=require")
+        try:
+            self.assertIn("?sslmode=require", crypto_pay.crypto_db_url())
+        finally:
+            self._restore(saved)
+
+    async def test_an_explicit_ledger_dsn_wins_over_the_bot_postgres(self):
+        saved = self._with_bot_db(
+            "postgres", "postgresql://xui:secret@db:5432/zankode")
+        try:
+            os.environ["PAYMENTS_DB_URL"] = "postgresql+psycopg://other@db:5432/ledger"
+            self.assertEqual(
+                crypto_pay.crypto_db_url(),
+                "postgresql+psycopg://other@db:5432/ledger",
+            )
+        finally:
+            self._restore(saved)
+
+    async def test_a_sqlite_bot_keeps_its_ledger_beside_it(self):
+        saved = self._with_bot_db("sqlite", "")
+        try:
+            self.assertTrue(crypto_pay.crypto_db_url().startswith("sqlite:///"))
+        finally:
+            self._restore(saved)
+
 
 class _CryptoSettingsBase(unittest.IsolatedAsyncioTestCase):
     """Isolate the payment env, without the DB/pool setup the invoice tests need.

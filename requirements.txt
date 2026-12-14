@@ -6,4 +6,5 @@ psycopg[binary]>=3.1
 # confirmation counting and exactly-once crediting are the code that loses money
 # when a copy drifts, so there is one published package and no local fork.
 # It pins the interpreter floor at 3.11 (`datetime.UTC`); the image runs 3.12.
-payments-core>=0.1.0,<0.2
+# [postgres] pulls psycopg, so the ledger lives in the same Postgres as the bot.
+payments-core[postgres]>=0.1.0,<0.2
