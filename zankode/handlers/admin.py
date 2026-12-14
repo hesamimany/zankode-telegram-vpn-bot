@@ -4,6 +4,7 @@
 from ..config import *
 from ..utils import *
 from ..storage import *
+from ..roles import ROLE_ADMIN, ROLE_SUPPORT, role_of, role_label
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
@@ -23,7 +24,7 @@ async def admin_callback(q, context, data: str):
             q,
             "🛡 <b>مرکز مدیریت</b>\n\n"
             "بخش‌های پرکاربرد جلوی دست هستند؛ هیچ قابلیتی حذف نشده.",
-            admin_kb()
+            admin_kb(aid)
         )
         return
 
@@ -33,8 +34,39 @@ async def admin_callback(q, context, data: str):
             q,
             "🧰 <b>ابزارهای بیشتر مدیریت</b>\n\n"
             "ابزارهای قبلی اینجا مرتب شده‌اند:",
-            admin_more_kb()
+            admin_more_kb(aid)
         )
+        return
+
+    if data == "a:admins":
+        clear_action(aid)
+        await render_admins(q)
+        return
+
+    if data.startswith("a:arole:"):
+        clear_action(aid)
+        await render_role_picker(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:agrant:"):
+        _, _, s_uid, role = data.split(":", 3)
+        uid = int(s_uid)
+        if not grant_admin(uid, role, actor=aid):
+            await answer(q, "این نقش قابل اعطا نیست.", True)
+            return
+        audit(aid, "admin_grant", f"{uid}:{role}")
+        await answer(q, f"نقش «{ROLE_LABELS.get(role, role)}» اعطا شد.")
+        await render_role_picker(q, uid)
+        return
+
+    if data.startswith("a:arevoke:"):
+        uid = int(data.rsplit(":", 1)[1])
+        if not revoke_admin(uid, actor=aid):
+            await answer(q, "این کاربر نقش فعالی ندارد یا مالک است.", True)
+            return
+        audit(aid, "admin_revoke", str(uid))
+        await answer(q, "دسترسی مدیریتی سلب شد.")
+        await render_role_picker(q, uid)
         return
 
     if data == "a:stats":
@@ -196,7 +228,7 @@ async def admin_callback(q, context, data: str):
         if top["receipt_file_id"]:
             try:
                 await context.bot.send_photo(
-                    ADMIN_USER_ID, top["receipt_file_id"],
+                    aid, top["receipt_file_id"],
                     caption=premium_html(
                         f"💳 <b>شارژ کیف پول #{tid}</b>\n\n👤 {esc(top['full_name'])}\n🆔 <code>{top['user_id']}</code>\n💰 مبلغ: <b>{money(top['amount'])}</b>\n📌 وضعیت: {esc(top['status'])}"
                     ), parse_mode="HTML", reply_markup=kb
@@ -244,7 +276,7 @@ async def admin_callback(q, context, data: str):
         uid = int(data.rsplit(":", 1)[1])
         set_action(aid, "wallet_adjust", str(uid))
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "💳 تغییر موجودی کیف پول:\n<code>مبلغ | توضیح</code>\nمثال افزایش: <code>100000 | جایزه</code>\nمثال کاهش: <code>-50000 | اصلاح</code>",
             parse_mode="HTML"
         )
@@ -265,7 +297,7 @@ async def admin_callback(q, context, data: str):
 
     if data.startswith("a:export:"):
         kind = data.rsplit(":", 1)[1]
-        await export_csv(context, kind)
+        await export_csv(context, kind, actor=aid)
         await answer(q, "فایل ارسال شد.")
         return
 
@@ -430,7 +462,7 @@ async def admin_callback(q, context, data: str):
             await answer(q, "قبلاً بررسی شده.", True)
             return
         await context.bot.send_message(
-            ADMIN_USER_ID, f"❌ دلیل رد سفارش #{oid}:",
+            aid, f"❌ دلیل رد سفارش #{oid}:",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("💸 مبلغ اشتباه", callback_data=f"a:rej:{oid}:amount")],
                 [InlineKeyboardButton("🧾 فیش نامعتبر", callback_data=f"a:rej:{oid}:receipt")],
@@ -450,10 +482,10 @@ async def admin_callback(q, context, data: str):
         }
         if reason == "custom":
             set_action(aid, "reject_custom", str(oid))
-            await context.bot.send_message(ADMIN_USER_ID, f"✍️ دلیل رد سفارش #{oid} رو بفرست.")
+            await context.bot.send_message(aid, f"✍️ دلیل رد سفارش #{oid} رو بفرست.")
         else:
-            await reject(context, oid, reasons[reason])
-            await context.bot.send_message(ADMIN_USER_ID, f"❌ سفارش #{oid} رد شد.", reply_markup=admin_kb())
+            await reject(context, oid, reasons[reason], actor=aid)
+            await context.bot.send_message(aid, f"❌ سفارش #{oid} رد شد.", reply_markup=admin_kb(aid))
         return
 
     if data.startswith("a:deliver:"):
@@ -463,7 +495,7 @@ async def admin_callback(q, context, data: str):
             await answer(q, "قابل تحویل نیست.", True)
             return
         set_action(aid, "deliver", str(oid))
-        await context.bot.send_message(ADMIN_USER_ID, f"📤 کانفیگ سفارش #{oid} رو به صورت متن بفرست.")
+        await context.bot.send_message(aid, f"📤 کانفیگ سفارش #{oid} رو به صورت متن بفرست.")
         return
 
     if data == "a:plans":
@@ -473,7 +505,7 @@ async def admin_callback(q, context, data: str):
     if data == "a:padd":
         set_action(aid, "plan_add")
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "➕ پلن جدید:\n<code>عنوان | قیمت | مدت(روز) | توضیحات</code>\n\n"
             "فرمت قدیمی «عنوان | قیمت | توضیحات» هم پذیرفته می‌شود و مدت آن ۳۰ روز خواهد بود.",
             parse_mode="HTML"
@@ -549,7 +581,7 @@ async def admin_callback(q, context, data: str):
             "stock_limit": "ظرفیت فروش پلن (0=بدون سقف)",
         }
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             f"✏️ مقدار جدید {labels.get(field, field)} برای پلن #{spid} رو بفرست."
         )
         return
@@ -563,7 +595,7 @@ async def admin_callback(q, context, data: str):
         count = len(xui_services_for_plan(pid))
         set_action(aid, "plan_bulk_inbounds", str(pid))
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             f"🛰 <b>اعمال گروهی Inbound</b> — پلن #{pid}\n\n"
             f"👥 سرویس‌های فعال/غیرفعال این پلن: <b>{count}</b>\n"
             f"🛰 Inbound فعلی پلن: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n\n"
@@ -584,7 +616,7 @@ async def admin_callback(q, context, data: str):
         await answer(q)
         await edit(q, "⏳ <b>اعمال گروهی Inbound</b>\n\nدر حال اعمال روی سرویس‌های پلن…")
         try:
-            res = await bulk_apply_plan_inbounds(pid, ids)
+            res = await bulk_apply_plan_inbounds(pid, ids, actor=aid)
         except Exception as exc:
             await edit(
                 q,
@@ -682,7 +714,7 @@ async def admin_callback(q, context, data: str):
     if data == "a:xuinew":
         set_action(aid, "xui_new_client", "")
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "➕ <b>کلاینت جدید 3X-UI</b>\n\n"
             "مشخصات را در یک خط بفرست، با کاما جدا شده:\n"
             "<code>email, حجم‌GB, روز, IP, inboundIDs</code>\n\n"
@@ -714,7 +746,7 @@ async def admin_callback(q, context, data: str):
         if not email_for(tok):
             await answer(q, "⌛️ منقضی شده.", True); return
         set_action(aid, "xui_set_quota", tok)
-        await context.bot.send_message(ADMIN_USER_ID, "📊 حجم جدید را به GB بفرست (۰ = نامحدود).")
+        await context.bot.send_message(aid, "📊 حجم جدید را به GB بفرست (۰ = نامحدود).")
         return
 
     if data.startswith("a:xuid:"):
@@ -722,7 +754,7 @@ async def admin_callback(q, context, data: str):
         if not email_for(tok):
             await answer(q, "⌛️ منقضی شده.", True); return
         set_action(aid, "xui_set_days", tok)
-        await context.bot.send_message(ADMIN_USER_ID, "📅 چند روز از امروز تمدید شود؟")
+        await context.bot.send_message(aid, "📅 چند روز از امروز تمدید شود؟")
         return
 
     if data.startswith("a:xuir:"):
@@ -888,7 +920,7 @@ async def admin_callback(q, context, data: str):
         pid = int(data.rsplit(":",1)[1])
         set_action(aid, "stock_add", str(pid))
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "⚡ کانفیگ‌ها رو بفرست؛ هر کانفیگ در یک خط. حداکثر ۵۰۰ مورد در هر بار."
         )
         return
@@ -910,7 +942,7 @@ async def admin_callback(q, context, data: str):
     if data == "a:cadd":
         set_action(aid, "coupon_add")
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "🎟 فرمت ساخت کد:\n"
             "<code>CODE | percent | 20 | 100</code>\n"
             "یا\n<code>OFF50 | fixed | 50000 | 20</code>\n"
@@ -982,7 +1014,7 @@ async def admin_callback(q, context, data: str):
         set_action(aid, "user_note", str(uid))
         note = get_user_note(uid)
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "📝 یادداشت خصوصی ادمین را بفرست.\n"
             "برای پاک‌کردن یادداشت، فقط <code>-</code> بفرست."
             + (f"\n\nیادداشت فعلی:\n<code>{esc(note)}</code>" if note else ""),
@@ -1128,7 +1160,7 @@ async def admin_callback(q, context, data: str):
     if data.startswith("a:treply:"):
         tid = int(data.rsplit(":",1)[1])
         set_action(aid, "ticket_reply", str(tid))
-        await context.bot.send_message(ADMIN_USER_ID, f"✍️ پاسخ تیکت #{tid} رو بفرست؛ متن، عکس یا فایل.")
+        await context.bot.send_message(aid, f"✍️ پاسخ تیکت #{tid} رو بفرست؛ متن، عکس یا فایل.")
         return
 
     if data.startswith("a:tclose:"):
@@ -1217,7 +1249,7 @@ async def admin_callback(q, context, data: str):
     if data == "a:teststock:add":
         set_action(aid, "test_stock_add")
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             "🧪 کانفیگ‌های تست را بفرست.\n"
             "هر کانفیگ در یک خط جدا باشد.\n\n"
             "ربات فقط کانفیگ را تحویل می‌دهد؛ برای اعمال محدودیت واقعی، حالت تحویل تست را روی 3X-UI بگذار."
@@ -1235,7 +1267,7 @@ async def admin_callback(q, context, data: str):
             return
         set_action(aid, "user_icon_set", slot)
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            aid,
             f"🎨 ایموجی جدید برای «{USER_MENU_ICON_SLOTS[slot][0]}» را بفرست.\n\n"
             "• یک ایموجی معمولی مثل 🔥\n"
             "• یا یک Custom Emoji پریمیوم واقعی\n\n"
@@ -1321,14 +1353,14 @@ async def admin_callback(q, context, data: str):
                 ),
             }
             await context.bot.send_message(
-                ADMIN_USER_ID,
+                aid,
                 prompts.get(k, "⚙️ مقدار جدید رو بفرست."),
                 parse_mode="HTML",
             )
         return
 
     if data == "a:backup":
-        await backup_db(context)
+        await backup_db(context, actor=aid)
         return
 
 def atomic_approve_order(oid: int) -> bool:
@@ -1359,7 +1391,7 @@ async def approve(q, context, oid: int):
     if not atomic_approve_order(oid):
         await answer(q, "سفارش هم‌زمان تغییر کرده؛ دوباره بازش کن.", True)
         return
-    audit(ADMIN_USER_ID, "approve", str(oid))
+    audit(q.from_user.id, "approve", str(oid))
     try:
         await q.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
@@ -1369,9 +1401,9 @@ async def approve(q, context, oid: int):
     o = get_order(oid)
     if delivered:
         await context.bot.send_message(
-            ADMIN_USER_ID,
+            q.from_user.id,
             f"🎉 سفارش #{oid} تأیید و تحویل شد.",
-            reply_markup=admin_kb()
+            reply_markup=admin_kb(q.from_user.id)
         )
         return
 
@@ -1384,13 +1416,13 @@ async def approve(q, context, oid: int):
     except TelegramError:
         pass
 
-async def reject(context, oid: int, reason: str):
+async def reject(context, oid: int, reason: str, actor: Optional[int] = None):
     o = get_order(oid)
     if not o or o["status"] != AWAIT_ADMIN:
         return
     if not atomic_reject_order(oid, reason):
         return
-    audit(ADMIN_USER_ID, "reject", f"{oid}:{reason}")
+    audit(actor, "reject", f"{oid}:{reason}")
     try:
         await context.bot.send_message(
             o["user_id"],

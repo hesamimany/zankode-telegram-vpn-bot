@@ -122,7 +122,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🛡️ <b>مرکز مدیریت فروشگاه</b>\n\nهمه‌چیز از اینجا قابل کنترله 👇"
         ),
         parse_mode="HTML",
-        reply_markup=admin_kb()
+        reply_markup=admin_kb(update.effective_user.id)
     )
 
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -140,5 +140,5 @@ async def cmd_backup(update: Update, context: ContextTypes.DEFAULT_TYPE):
         and update.effective_chat
         and update.effective_chat.type == "private"
     ):
-        await backup_db(context)
+        await backup_db(context, actor=update.effective_user.id)
 

@@ -4,6 +4,9 @@
 from ..config import *
 from ..utils import *
 from ..storage import *
+from ..roles import (
+    ROLE_ADMIN, ROLE_SUPPORT, ROLE_BADGES, ROLE_LABELS, can_see, role_label,
+)
 from ..ui import *
 from ..services import *
 from ..ui import _user_icon_preview
@@ -115,7 +118,7 @@ def _csv_safe(value):
 def _csv_row(writer, values):
     writer.writerow([_csv_safe(v) for v in values])
 
-async def export_csv(context, kind: str):
+async def export_csv(context, kind: str, actor: Optional[int] = None):
     tmp = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", suffix=f"_{kind}.csv", delete=False) as f:
@@ -150,8 +153,8 @@ async def export_csv(context, kind: str):
                 else:
                     w.writerow(["unsupported"])
         with open(tmp,"rb") as fh:
-            await context.bot.send_document(ADMIN_USER_ID, fh, filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv", protect_content=PROTECT_CONTENT)
-        audit(ADMIN_USER_ID,"csv_export",kind)
+            await context.bot.send_document(actor or ADMIN_USER_ID, fh, filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv", protect_content=PROTECT_CONTENT)
+        audit(actor, "csv_export", kind)
     finally:
         if tmp:
             try: os.remove(tmp)
@@ -207,7 +210,7 @@ def _broadcast_lock(context) -> asyncio.Lock:
         context.application.bot_data["broadcast_lock"] = lock
     return lock
 
-async def broadcast_to_ids(update, context, ids: list[int], label: str):
+async def broadcast_to_ids(update, context, ids: list[int], label: str, actor: Optional[int] = None):
     async with _broadcast_lock(context):
         m = update.effective_message
         ids = list(dict.fromkeys(int(x) for x in ids))
@@ -239,7 +242,7 @@ async def broadcast_to_ids(update, context, ids: list[int], label: str):
         except TelegramError:
             pass
 
-        audit(ADMIN_USER_ID, "target_broadcast", f"{label}:{ok}/{fail}")
+        audit(actor, "target_broadcast", f"{label}:{ok}/{fail}")
 async def render_orders(q, status: Optional[str], page: int, title: str):
     rows_data = list_orders(status, page)
     has_next = len(rows_data) > PAGE_SIZE
@@ -292,7 +295,7 @@ async def render_order_admin(q, context, oid: int):
     if o["receipt_file_id"]:
         try:
             await context.bot.send_photo(
-                ADMIN_USER_ID, o["receipt_file_id"],
+                q.from_user.id, o["receipt_file_id"],
                 caption=premium_html(admin_order_text(o)), parse_mode="HTML", reply_markup=kb
             )
             return
@@ -852,6 +855,14 @@ async def render_user(q, uid: int):
         ],
     ]
 
+    # Only the owner may change roles; the row is hidden from everyone else so
+    # the menu never offers a callback the gate would deny.
+    actor_id = getattr(getattr(q, "from_user", None), "id", None)
+    if actor_id and can_see(actor_id, f"a:arole:{uid}"):
+        rows.append([
+            InlineKeyboardButton("🛡 تعیین نقش مدیریتی", callback_data=f"a:arole:{uid}", style="primary")
+        ])
+
     if successful:
         rows.append([
             InlineKeyboardButton("🛒 همه خریدهای این کاربر", callback_data=f"a:buyerorders:{uid}:0", style="primary")
@@ -892,12 +903,74 @@ async def render_user(q, uid: int):
         f"🧾 <b>۳ خرید موفق اخیر:</b>\n{recent_purchase_text}\n"
         f"💳 کیف پول: <b>{money(wallet_balance(uid))}</b>\n"
         f"👑 سطح: <b>{esc(vip_tier(uid)[0])}</b>\n"
+        f"🛡 نقش مدیریتی: <b>{role_label(uid)}</b>\n"
         f"🧪 وضعیت بررسی تست: <b>{review_state}</b>\n"
         f"🚨 بررسی اجباری تست: <b>{'فعال' if suspicious else 'خاموش'}</b>\n"
         f"{divider()}\n"
         f"📝 <b>یادداشت ادمین:</b>\n{esc(note) if note else 'ندارد'}",
         InlineKeyboardMarkup(rows)
     )
+
+async def render_admins(q):
+    """Owner-only roster of granted roles."""
+    granted = list_admins()
+    lines = [
+        "🛡 <b>مدیران ربات</b>",
+        "",
+        f"👑 مالک: <code>{ADMIN_USER_ID}</code>",
+        "مالک از تنظیمات سرور (ADMIN_USER_ID) تعیین می‌شود و قابل تغییر در ربات نیست.",
+        divider(),
+    ]
+    rows = []
+    if not granted:
+        lines.append("هنوز نقش دیگری اعطا نشده است.")
+    for r in granted:
+        badge = ROLE_BADGES.get(str(r["role"]), "🛡")
+        label = ROLE_LABELS.get(str(r["role"]), str(r["role"]))
+        name = str(r["full_name"] or "—")
+        lines.append(f"{badge} {esc(name)} • <code>{r['user_id']}</code> • {esc(label)}")
+        rows.append([
+            InlineKeyboardButton(
+                f"{badge} {name}",
+                callback_data=f"a:arole:{r['user_id']}",
+            )
+        ])
+    rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+async def render_role_picker(q, uid: int):
+    """Owner-only: choose the role for one user."""
+    u = get_user(uid)
+    if not u:
+        await answer(q, "کاربر پیدا نشد.", True)
+        return
+    if int(uid) == int(ADMIN_USER_ID or 0):
+        await answer(q, "نقش مالک از تنظیمات سرور تعیین می‌شود.", True)
+        return
+
+    current = role_of(uid)
+    lines = [
+        "🛡 <b>تعیین نقش مدیریتی</b>",
+        "",
+        f"👤 {esc(u['full_name'])}",
+        f"🆔 <code>{uid}</code>",
+        f"🔗 {esc(username_text(u['username']))}",
+        f"نقش فعلی: <b>{role_label(uid)}</b>",
+        divider(),
+        "🎧 <b>پشتیبان</b>: فیش‌ها، تیکت‌ها، شارژ کیف پول، پروفایل کاربران.",
+        "🛡 <b>مدیر</b>: همه عملیات فروشگاه به‌جز تنظیمات، 3X-UI و بکاپ.",
+        "👑 <b>مالک</b>: فقط از تنظیمات سرور.",
+    ]
+    rows = []
+    if current != ROLE_SUPPORT:
+        rows.append([InlineKeyboardButton("🎧 ارتقا به پشتیبان", callback_data=f"a:agrant:{uid}:{ROLE_SUPPORT}", style="success")])
+    if current != ROLE_ADMIN:
+        rows.append([InlineKeyboardButton("🛡 ارتقا به مدیر", callback_data=f"a:agrant:{uid}:{ROLE_ADMIN}", style="primary")])
+    if current:
+        rows.append([InlineKeyboardButton("🚫 سلب دسترسی", callback_data=f"a:arevoke:{uid}", style="danger")])
+    rows.append([InlineKeyboardButton("👤 پروفایل کاربر", callback_data=f"a:user:{uid}")])
+    rows.append([InlineKeyboardButton("🔙 مدیران", callback_data="a:admins")])
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
 
 async def render_test_reviews(q, page: int):
     ds = pending_test_reviews(page)

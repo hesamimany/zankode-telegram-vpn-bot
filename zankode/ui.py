@@ -5,6 +5,27 @@ from .config import *
 from .config import _TelegramInlineKeyboardButton, _premium_icon_for_text, _valid_premium_id
 from .utils import *
 from .storage import *
+from .roles import can_see
+
+def _visible_rows(uid: Optional[int], rows) -> list:
+    """Drop buttons the caller's role cannot use; ``uid=None`` keeps everything.
+
+    Same predicate as the callback gate, so the menu and the gate cannot disagree.
+    """
+    if uid is None:
+        return rows
+    out = []
+    for row in rows:
+        kept = []
+        for b in row:
+            data = getattr(b, "callback_data", "") or ""
+            # Only admin callbacks are gated; user-namespace buttons always stay.
+            if data.startswith("a:") and not can_see(uid, data):
+                continue
+            kept.append(b)
+        if kept:
+            out.append(kept)
+    return out
 
 def _user_icon_setting_key(slot: str) -> str:
     return f"user_icon_{slot}"
@@ -152,12 +173,14 @@ def account_kb() -> InlineKeyboardMarkup:
         ],
     ])
 
-def admin_kb() -> InlineKeyboardMarkup:
+def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
     """
     Main admin page: frequent operations only.
     Nothing is removed; less-frequent tools are grouped under the extra-tools menu.
+    Buttons the caller's role cannot use are dropped, so the menu never offers a
+    button the gate would deny. ``uid=None`` renders the full menu (owner view).
     """
-    return InlineKeyboardMarkup([
+    rows = [
         [
             InlineKeyboardButton("🧾 فیش‌ها", callback_data="a:pending:0"),
             InlineKeyboardButton("🛒 سفارش‌ها", callback_data="a:orders"),
@@ -187,10 +210,11 @@ def admin_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton("🧰 ابزارهای بیشتر", callback_data="a:more"),
         ],
         [InlineKeyboardButton("🏠 منوی کاربر", callback_data="u:home")],
-    ])
+    ]
+    return InlineKeyboardMarkup(_visible_rows(uid, rows))
 
-def admin_more_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
+def admin_more_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
+    rows = [
         [
             InlineKeyboardButton("🎟 تخفیف", callback_data="a:coupons"),
             InlineKeyboardButton("🎯 پیام هدفمند", callback_data="a:target"),
@@ -211,8 +235,12 @@ def admin_more_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton("🔌 مرکز 3X-UI", callback_data="a:xui"),
             InlineKeyboardButton("💾 بکاپ", callback_data="a:backup"),
         ],
-        [InlineKeyboardButton("🔙 پنل اصلی", callback_data="a:panel")],
-    ])
+        [
+            InlineKeyboardButton("🛡 مدیران", callback_data="a:admins"),
+            InlineKeyboardButton("🔙 پنل اصلی", callback_data="a:panel"),
+        ],
+    ]
+    return InlineKeyboardMarkup(_visible_rows(uid, rows))
 
 def plans_kb() -> InlineKeyboardMarkup:
     rows = []
