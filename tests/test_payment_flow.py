@@ -17,9 +17,9 @@ from zankode import storage
 from zankode.handlers import messages as msg_handlers
 from zankode.handlers import user as user_handlers
 from zankode.payments import crypto as crypto_pay
-from zankode.payments.core.chains.base import Transfer
-from zankode.payments.core.invoices import get_invoice
-from zankode.payments.core.ledger import apply_transfers
+from payments_core.chains.base import Transfer
+from payments_core.invoices import get_invoice
+from payments_core.ledger import apply_transfers
 from zankode.utils import LRI, PDI
 
 TEST_TRON_XPUB = (

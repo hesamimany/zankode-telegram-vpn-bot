@@ -20,9 +20,9 @@ from unittest.mock import AsyncMock, patch
 
 from zankode import storage, ui
 from zankode.payments import crypto as crypto_pay
-from zankode.payments.core.chains.base import Transfer
-from zankode.payments.core.invoices import expire_due_invoices, get_invoice
-from zankode.payments.core.ledger import apply_transfers
+from payments_core.chains.base import Transfer
+from payments_core.invoices import expire_due_invoices, get_invoice
+from payments_core.ledger import apply_transfers
 from zankode.utils import now
 
 # m/44'/195'/0' of the BIP39 test mnemonic ("abandon ... about"), the same
@@ -30,6 +30,11 @@ from zankode.utils import now
 TEST_TRON_XPUB = (
     "xpub6D1AabNHCupeiLM65ZR9UStMhJ1vCpyV4XbZdyhMZBiJXALQtmn9p42VTQckoHVn8WNqS7dqn"
     "JokZHAHcHGoaQgmv8D45oNUKx6DZMNZBCd"
+)
+# m/44'/60'/0' of the same mnemonic.
+TEST_EVM_XPUB = (
+    "xpub6DCoCpSuQZB2jawqnGMEPS63ePKWkwWPH4TU45Q7LPXWuNd8TMtVxRrgjtEshuqpK3mdhaWHPF"
+    "sBngh5GFZaM6si3yZdUsT8ddYM3PwnATt"
 )
 
 RATE = 100_000        # Toman per USDT
@@ -149,7 +154,7 @@ class CryptoAmountTest(_CryptoTestBase):
             crypto_pay.amount_for_order(PRICE)
 
     async def test_bsc_uses_eighteen_decimals_and_tron_six(self):
-        from zankode.payments.core.config import CHAINS
+        from payments_core.config import CHAINS
         self.assertEqual(CHAINS["tron"].decimals, 6)
         self.assertEqual(CHAINS["bsc"].decimals, 18)
 
@@ -376,6 +381,98 @@ class CryptoPersistenceTest(unittest.IsolatedAsyncioTestCase):
         crypto_pay.DATA_VOLUME = Path(self._tmp.name) / "not-a-volume"
         os.environ["PAYMENTS_DB_URL"] = "sqlite:////app/payments.db"
         self.assertEqual(crypto_pay.persistence_warning(), "")
+
+
+class _CryptoSettingsBase(unittest.IsolatedAsyncioTestCase):
+    """Isolate the payment env, without the DB/pool setup the invoice tests need."""
+
+    ENV_KEYS = (
+        "PAYMENTS_DB_URL", "PAYMENTS_NETWORK", "PAYMENTS_TRON_XPUB",
+        "PAYMENTS_EVM_XPUB_BSC", "PAYMENTS_MIN_CREDIT_USDT",
+        "PAYMENTS_MIN_CREDIT_ATOMS", "PAYMENTS_SWEEP_THRESHOLD_ATOMS",
+        "PAYMENTS_CONTRACT_TRON",
+    )
+
+    def setUp(self):
+        self._old_env = {k: os.environ.get(k) for k in self.ENV_KEYS}
+        for key in self.ENV_KEYS:
+            os.environ.pop(key, None)
+        os.environ["PAYMENTS_DB_URL"] = f"sqlite:///{Path(tempfile.mkdtemp()) / 'p.db'}"
+        os.environ["PAYMENTS_TRON_XPUB"] = TEST_TRON_XPUB
+        os.environ["PAYMENTS_EVM_XPUB_BSC"] = TEST_EVM_XPUB
+        crypto_pay.reset_state()
+
+    def tearDown(self):
+        crypto_pay.reset_state()
+        for key, value in self._old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+class PaymentsPackageTest(unittest.IsolatedAsyncioTestCase):
+    """payments-core is a dependency, not a vendored copy.
+
+    A local fork of address derivation, confirmation counting or exactly-once
+    crediting is how two shops end up disagreeing about what a payment is. The
+    package is published, so the bot must consume it and must not carry a copy.
+    """
+
+    async def test_no_vendored_copy_of_the_core_exists(self):
+        repo = Path(__file__).resolve().parents[1]
+        self.assertFalse(
+            (repo / "zankode" / "payments" / "core").exists(),
+            "zankode/payments/core is back; the core must come from PyPI",
+        )
+
+    async def test_imports_resolve_to_the_installed_package(self):
+        import payments_core
+
+        module_path = Path(payments_core.__file__).resolve()
+        repo = Path(__file__).resolve().parents[1]
+        self.assertNotIn(str(repo), str(module_path), "importing a repo copy")
+        # Version comes from the installed distribution metadata.
+        self.assertNotEqual(payments_core.__version__, "0.0.0.dev0")
+
+    async def test_the_bot_glue_imports_the_package_by_name(self):
+        repo = Path(__file__).resolve().parents[1]
+        glue = (repo / "zankode" / "payments" / "crypto.py").read_text(encoding="utf-8")
+        self.assertIn("from payments_core.", glue)
+        self.assertNotIn("from .core", glue)
+
+
+class ThresholdSettingsTest(_CryptoSettingsBase):
+    """Thresholds are whole USDT now; the atom names are rejected outright."""
+
+    async def test_min_credit_usdt_is_read_as_whole_usdt(self):
+        os.environ["PAYMENTS_MIN_CREDIT_USDT"] = "2.5"
+        crypto_pay.reset_state()
+        settings = crypto_pay.build_settings()
+        self.assertEqual(str(settings.min_credit_usdt), "2.5")
+        # Converted per chain, so the same number means the same USDT everywhere.
+        self.assertEqual(settings.min_credit_atoms_for("tron"), 2_500_000)
+        self.assertEqual(settings.min_credit_atoms_for("bsc"), 25 * 10**17)
+
+    async def test_the_old_atom_setting_is_rejected_loudly(self):
+        # Silently ignoring it would leave the default in place, which is the bug
+        # the upstream validator exists to prevent.
+        os.environ["PAYMENTS_MIN_CREDIT_ATOMS"] = "1000000"
+        crypto_pay.reset_state()
+        with self.assertRaises(Exception) as caught:
+            crypto_pay.build_settings()
+        self.assertIn("MIN_CREDIT_USDT", str(caught.exception))
+
+    async def test_a_seed_pasted_where_an_xpub_belongs_is_refused(self):
+        # The realistic mistake: the two values sit next to each other in a wallet.
+        os.environ["PAYMENTS_TRON_XPUB"] = (
+            "abandon abandon abandon abandon abandon abandon abandon abandon "
+            "abandon abandon abandon about"
+        )
+        crypto_pay.reset_state()
+        with self.assertRaises(Exception) as caught:
+            crypto_pay.build_settings()
+        self.assertIn("seed phrase", str(caught.exception))
 
 
 if __name__ == "__main__":

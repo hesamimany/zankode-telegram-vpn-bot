@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Crypto payments (USDT) for the bot, on top of the vendored payments core.
+"""Crypto payments (USDT) for the bot, on top of the ``payments-core`` package.
 
 Division of labour, and why it is split this way:
 
-* ``payments.core`` derives addresses from an **xpub**, creates invoices, reads
-  the chain and credits a payment exactly once. It owns its own SQLAlchemy
-  database (``payments.db``) and never sees a private key.
+* ``payments_core`` (installed from PyPI) derives addresses from an **xpub**,
+  creates invoices, reads the chain and credits a payment exactly once. It owns
+  its own SQLAlchemy database (``payments.db``) and never sees a private key.
 * This module is the only glue: it maps the shop's admin settings onto the
-  core's ``Settings``, converts a Toman order total into a USDT amount, binds an
-  invoice to an order row, and turns a settled invoice into a paid order.
+  package's ``Settings``, converts a Toman order total into a USDT amount, binds
+  an invoice to an order row, and turns a settled invoice into a paid order.
 
 The bot never trusts a user for payment proof. Only the watcher's own chain read
 settles an order — no txid, screenshot or "the exchange says it went through".
@@ -45,10 +45,13 @@ from ..storage import (
     set_setting,
 )
 from ..utils import db_dt, esc, money
-from .core.chains import ChainError
-from .core.config import CHAINS, Settings
-from .core.db import init_schema, make_engine, make_session_factory
-from .core.invoices import (
+# payments-core is installed from PyPI, not vendored: address derivation,
+# confirmation counting and exactly-once crediting are the code that loses money
+# when it drifts, so there must be one published copy and no local fork of it.
+from payments_core.chains import ChainError
+from payments_core.config import CHAINS, Settings
+from payments_core.db import init_schema, make_engine, make_session_factory
+from payments_core.invoices import (
     InvoiceError,
     cancel_invoice,
     create_invoice,
@@ -57,7 +60,7 @@ from .core.invoices import (
     seed_pool,
     to_view,
 )
-from .core.watcher import Watcher
+from payments_core.watcher import Watcher
 
 BOT_ID = "zankode"
 
@@ -218,9 +221,13 @@ def _env_overrides() -> dict[str, Any]:
         "contract_tron", "contract_bsc", "contract_polygon", "contract_ethereum",
     )
     int_fields = (
-        "evm_max_block_range", "min_credit_atoms",
+        "evm_max_block_range",
         "underpay_tolerance_bps", "overpay_tolerance_bps",
     )
+    # Thresholds are denominated in whole USDT, not atoms: one atom value means a
+    # different amount on every chain (1e6 is 1 USDT at 6 decimals and 1e-12 at
+    # 18), so payments-core rejects the old atom names outright.
+    decimal_fields = ("min_credit_usdt", "sweep_threshold_usdt")
     kwargs: dict[str, Any] = {"db_url": crypto_db_url()}
     for field in text_fields:
         value = os.getenv(f"PAYMENTS_{field.upper()}", "").strip()
@@ -233,6 +240,14 @@ def _env_overrides() -> dict[str, Any]:
         try:
             kwargs[field] = int(raw)
         except ValueError:
+            log.warning("ignoring non-numeric PAYMENTS_%s=%r", field.upper(), raw)
+    for field in decimal_fields:
+        raw = os.getenv(f"PAYMENTS_{field.upper()}", "").strip()
+        if not raw:
+            continue
+        try:
+            kwargs[field] = Decimal(raw)
+        except InvalidOperation:
             log.warning("ignoring non-numeric PAYMENTS_%s=%r", field.upper(), raw)
     return kwargs
 
@@ -742,7 +757,7 @@ def chain_addresses(chain_key: str, limit: int = 20) -> list[dict[str, Any]]:
     """Deposit addresses on this chain/network, oldest first, with their state."""
     from sqlalchemy import select
 
-    from .core.models import AddressLease
+    from payments_core.models import AddressLease
 
     key = str(chain_key or "").strip().lower()
     out: list[dict[str, Any]] = []
@@ -932,7 +947,26 @@ def format_token(atoms: int, chain_key: str) -> str:
         decimals = build_settings().spec_for(str(chain_key or "")).decimals
     except Exception:
         decimals = 6
-    from .core.money import format_amount
+    from payments_core.money import format_amount
+    try:
+        return format_amount(int(atoms or 0), decimals)
+    except Exception:
+        return "0"
+
+
+def format_native(atoms: int, chain_key: str) -> str:
+    """Render native-coin atoms (wei / sun) using the chain's *native* decimals.
+
+    Not the token's: they coincide on Tron and BSC but that is a coincidence, and
+    reading a gas balance with token decimals is how a funded address is shown as
+    empty.
+    """
+    try:
+        spec = build_settings().spec_for(str(chain_key or ""))
+        decimals = spec.native_decimals
+    except Exception:
+        decimals = 18
+    from payments_core.money import format_amount
     try:
         return format_amount(int(atoms or 0), decimals)
     except Exception:
@@ -956,7 +990,7 @@ def pool_status() -> dict[str, dict[str, int]]:
     """
     from sqlalchemy import func, select
 
-    from .core.models import AddressLease
+    from payments_core.models import AddressLease
 
     out: dict[str, dict[str, int]] = {}
     try:
@@ -1071,6 +1105,7 @@ __all__ = [
     "create_invoice_for_order",
     "enabled_chains",
     "enabled_flag",
+    "format_native",
     "format_token",
     "invoice_view",
     "is_testnet",

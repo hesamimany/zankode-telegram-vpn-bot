@@ -1478,7 +1478,7 @@ async def render_chain_addresses(
             if item["address"] in (balances or {}):
                 slot = (balances or {})[item["address"]]
                 token = crypto_pay.format_token(slot.get("token", 0), key)
-                native = crypto_pay.format_token(slot.get("native", 0), key)
+                native = crypto_pay.format_native(slot.get("native", 0), key)
                 line += f" • <b>{esc(token)} USDT</b> • {esc(native)} {esc(symbol)}"
             else:
                 # We asked and the read failed. Showing 0 here would look like an

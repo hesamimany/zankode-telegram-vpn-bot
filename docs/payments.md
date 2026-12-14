@@ -77,23 +77,30 @@ to do by hand.
 ### Architecture
 
 ```
-buyer ──> bot ──> zankode/payments/core ──> invoice + deposit address
+buyer ──> bot ──> payments-core (PyPI) ──> invoice + deposit address
                       │
    background task ───┴─> chain RPC (read-only, xpub only)
                       │
                       └─> invoice paid ──> order approved ──> delivery
 ```
 
-`zankode/payments/core` is a **vendored copy** of the `payments-core` project.
-Do not edit it in place; sync it with:
+`payments-core` is a **published package**, installed from PyPI — not a copy in
+this repo. Address derivation, confirmation counting and exactly-once crediting
+are the code that loses money when two versions disagree, so there is one
+published implementation and the bot consumes it:
 
-```bash
-rsync -a --exclude __pycache__ ../payments-core/src/payments_core/ zankode/payments/core/
+```
+payments-core>=0.1.0,<0.2
 ```
 
-It keeps its own SQLAlchemy database (`payments.db` next to `config_shop.db`,
-or `PAYMENTS_DB_URL`). The bot only reads invoice status from it, so the watcher
-can be moved to a separate host later without touching the bot.
+Upgrade deliberately (read its changelog, run this bot's suite), never by
+floating to the latest major. A test asserts no `zankode/payments/core` directory
+reappears, because a vendored fork silently drifts.
+
+The package keeps its own SQLAlchemy database (`payments.db` next to
+`config_shop.db`, or `PAYMENTS_DB_URL`). The bot only reads invoice status from
+it, so the watcher can be moved to a separate host later without touching the
+bot.
 
 What the core guarantees, and what the tests prove:
 
@@ -270,26 +277,28 @@ send `PAYMENTS_TRONGRID_API_KEY` — anonymous limits are far tighter.
 3. Send a small testnet amount and watch the order flip to approved.
 4. Switch back to `PAYMENTS_NETWORK=mainnet` (or drop the variable), then a
    first real payment of 1–2 USDT, reconciled by hand on the explorer.
-5. Keep the sweeper off this host: `payments.core.sweeper._broadcast` raises by
+5. Keep the sweeper off this host: `payments_core.sweeper._broadcast` raises by
    design. Consolidation belongs on a machine that holds the xprv.
 
-### Keeping the vendored core current
+### Upgrading payments-core
 
-Python 3.11+ is required: the vendored core imports `datetime.UTC`. The image
-runs 3.12 and CI tests 3.11 and 3.12.
-
-`zankode/payments/core` is a copy of `../payments-core/src/payments_core`. When
-upstream changes, re-copy it and re-run this bot's suite:
+Python 3.11+ is required (`datetime.UTC`). The image runs 3.12 and CI tests 3.11
+and 3.12.
 
 ```bash
-rsync -a --exclude __pycache__ ../payments-core/src/payments_core/ zankode/payments/core/
-# re-apply the provenance docstring in zankode/payments/core/__init__.py
+pip install -U 'payments-core>=0.1.0,<0.2'
 python -m unittest discover -s tests
 ```
 
 The glue in `crypto.py` touches `Settings.chains()`, `spec_for()`,
-`create_invoice()`, `to_view()` and `seed_pool()` — those four are the surface
-that has to keep compiling.
+`create_invoice()`, `to_view()`, `seed_pool()` and `Watcher.poll_chain()` — that
+is the surface that has to keep compiling. Two upstream changes already broke it
+once and are now covered by tests:
+
+- thresholds moved from atoms to whole USDT (`min_credit_usdt`), and the old
+  `PAYMENTS_MIN_CREDIT_ATOMS` is **rejected** rather than ignored;
+- `ChainSpec.native_decimals` is separate from `decimals`, so a gas balance must
+  be formatted with the former.
 
 ### Known limits
 
