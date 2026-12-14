@@ -1135,11 +1135,33 @@ def _dump_postgres_backup() -> tuple[str, str]:
                         "" if r[c] is None else str(r[c]).replace(",", "\\,")
                         for c in cols))
                 zf.writestr(f"{table}.csv", "\n".join(lines))
+            # The crypto ledger is its own database on the same server. A backup
+            # that skipped it would drop every invoice and address lease, and the
+            # bot cannot rebuild either from the chain.
+            try:
+                ledger = crypto_pay.ledger_snapshot()
+            except Exception as exc:          # ledger down must not hide the rest
+                log.exception("could not include the crypto ledger in the backup")
+                zf.writestr(
+                    "payments/ERROR.txt",
+                    "the crypto ledger was NOT included in this backup: "
+                    f"{type(exc).__name__}\nsee the bot log for the reason; "
+                    "this archive is therefore incomplete\n",
+                )
+                ledger = []
+            for table, cols, rows in ledger:
+                lines = [",".join(cols)]
+                for r in rows:
+                    lines.append(",".join(
+                        "" if v is None else str(v).replace(",", "\\,") for v in r))
+                zf.writestr(f"payments/{table}.csv", "\n".join(lines))
             zf.writestr(
                 "README.txt",
                 "Zankode PostgreSQL backup\n"
                 f"created: {stamp}\n"
-                "restore: psql \\copy <table> FROM '<table>.csv' CSV HEADER\n",
+                "restore: psql \\copy <table> FROM '<table>.csv' CSV HEADER\n"
+                "         (the payments/ folder restores into the crypto ledger "
+                "database, 'payments' by default)\n",
             )
     finally:
         conn.close()

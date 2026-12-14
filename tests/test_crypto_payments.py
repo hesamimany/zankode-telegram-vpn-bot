@@ -340,6 +340,31 @@ class CryptoSettlementTest(_CryptoTestBase):
         self.assertNotIn("شماره کارت جهت واریز", text)
 
 
+class LedgerSnapshotTest(_CryptoTestBase):
+    """The backup reads the ledger through its own connection.
+
+    The ledger is a separate database, so the shop's dump cannot reach it with the
+    shop's connection. ``ledger_snapshot`` is what the admin backup uses, and it
+    must read the ledger's tables — invoices and address leases are the two things
+    the bot cannot rebuild from the chain.
+    """
+
+    async def test_the_snapshot_returns_the_ledger_tables(self):
+        snapshot = {name: (cols, rows) for name, cols, rows in crypto_pay.ledger_snapshot()}
+        self.assertIn("invoice", snapshot)
+        self.assertIn("address_lease", snapshot)
+        cols, rows = snapshot["address_lease"]
+        self.assertIn("chain", cols)
+        self.assertGreater(len(rows), 0, "the seeded pool must be visible")
+
+    async def test_only_ledger_tables_are_snapshotted(self):
+        """The shop's tables live in another database; they must not be copied."""
+        names = {name for name, _cols, _rows in crypto_pay.ledger_snapshot()}
+        self.assertNotIn("users", names)
+        self.assertNotIn("orders", names)
+        self.assertNotIn("payment_cards", names)
+
+
 class CryptoPersistenceTest(unittest.IsolatedAsyncioTestCase):
     """The invoice DB must live on the container's persistent volume.
 

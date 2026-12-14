@@ -1021,6 +1021,32 @@ def native_symbol(chain_key: str) -> str:
 
 # ======================== Admin: pool + rate ========================
 
+def ledger_snapshot() -> list[tuple[str, list[str], list[tuple]]]:
+    """Every ledger table with its columns and rows, for the admin backup.
+
+    The ledger is a separate database on the bot's server (and may share that
+    server with the bot's own tables), so only payments-core's tables are read:
+    a backup of the shop must not grow a second copy of the shop's tables under a
+    ``payments/`` prefix. The database name is the only thing the caller needs to
+    know — restore is ``psql \\copy <table> FROM ...`` into it.
+    """
+    from sqlalchemy import inspect, text
+
+    from payments_core.models import Base
+
+    engine = make_engine(crypto_db_url())
+    try:
+        present = set(Base.metadata.tables) & set(inspect(engine).get_table_names())
+        out: list[tuple[str, list[str], list[tuple]]] = []
+        with engine.connect() as conn:
+            for table in sorted(present):
+                res = conn.execute(text(f'SELECT * FROM "{table}"'))
+                out.append((table, list(res.keys()), [tuple(row) for row in res.fetchall()]))
+        return out
+    finally:
+        engine.dispose()
+
+
 def pool_status() -> dict[str, dict[str, int]]:
     """Address-lease counts per chain and state on the configured network.
 

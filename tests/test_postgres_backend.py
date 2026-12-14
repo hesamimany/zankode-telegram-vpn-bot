@@ -90,6 +90,9 @@ class PostgresBackendTests(unittest.TestCase):
         with storage.db() as c:
             tables = [
                 "payment_cards",
+                # ledger tables: the backup test creates them in this database
+                "payment_event", "invoice", "address_lease", "chain_cursor",
+                "sweep_record", "audit_log", "schema_meta",
                 "test_claims", "test_inventory", "test_reviews", "user_notes",
                 "wallet_transactions", "wallet_topups", "gift_codes",
                 "xui_services", "referral_commissions", "referral_rewards",
@@ -184,6 +187,41 @@ class PostgresBackendTests(unittest.TestCase):
         finally:
             import os
             os.remove(path)
+
+    def test_backup_includes_the_ledger_database(self):
+        """The ledger is a separate database; the shop dump cannot reach it.
+
+        Without this the archive looks complete while holding none of the invoices
+        or address leases — the two things the bot cannot rebuild from the chain.
+        """
+        import zipfile
+        from payments_core.db import init_schema, make_engine
+        from zankode import services
+
+        ledger_url = DSN.replace("postgresql://", "postgresql+psycopg://", 1)
+        old = os.environ.get("PAYMENTS_DB_URL")
+        os.environ["PAYMENTS_DB_URL"] = ledger_url
+        engine = make_engine(ledger_url)
+        try:
+            init_schema(engine)
+            path, _name = services._dump_postgres_backup()
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    names = set(zf.namelist())
+                    header = zf.read("payments/invoice.csv").decode().splitlines()[0]
+                self.assertIn("payments/invoice.csv", names)
+                self.assertIn("payments/address_lease.csv", names)
+                self.assertNotIn("payments/ERROR.txt", names)
+                self.assertIn("id", header)
+                self.assertIn("users.csv", names, "the shop's tables must still be there")
+            finally:
+                os.remove(path)
+        finally:
+            engine.dispose()
+            if old is None:
+                os.environ.pop("PAYMENTS_DB_URL", None)
+            else:
+                os.environ["PAYMENTS_DB_URL"] = old
 
     def test_integrity_errors_are_caught_on_postgres(self):
         """Duplicate keys must raise something callers actually catch."""
