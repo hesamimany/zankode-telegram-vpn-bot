@@ -10,6 +10,9 @@ from ..roles import (
 from ..ui import *
 from ..services import *
 from ..ui import _user_icon_preview
+from ..payments import crypto as crypto_pay
+from ..payments.cards import format_card, get_card, list_cards
+from ..payments.cards import summary_line as card_summary_line
 
 async def render_user_icon_settings(q):
     rows = []
@@ -1036,13 +1039,13 @@ async def render_settings(q):
     unpaid_h = to_int(setting("unpaid_order_expiry_hours", "24"))
     test_low = to_int(setting("test_low_stock_threshold", "3"))
     unpaid_text = "خاموش" if not unpaid_h else f"{unpaid_h} ساعت"
+    card_line = card_summary_line()
 
     await edit(
         q,
         "⚙️ <b>تنظیمات فروشگاه</b>\n\n"
         f"🏪 {esc(setting('shop_name'))}\n"
-        f"💳 <code>{esc(setting('card_number'))}</code>\n"
-        f"👤 {esc(setting('card_holder'))}\n"
+        f"🏦 کارت‌های پرداخت: <b>{esc(card_line)}</b>\n"
         f"🆘 {esc(setting('support_username'))}\n"
         f"⚡ تحویل خودکار: {'روشن ✅' if setting_on('auto_delivery') else 'خاموش ⛔'}\n"
         f"🛠 تعمیرات: {'روشن ⛔' if setting_on('maintenance') else 'خاموش ✅'}\n"
@@ -1052,10 +1055,10 @@ async def render_settings(q):
         InlineKeyboardMarkup([
             [
                 InlineKeyboardButton("🏪 نام فروشگاه", callback_data="a:set:shop"),
-                InlineKeyboardButton("💳 شماره کارت", callback_data="a:set:card"),
+                InlineKeyboardButton("🏦 کارت‌های پرداخت", callback_data="a:cards"),
             ],
             [
-                InlineKeyboardButton("👤 صاحب کارت", callback_data="a:set:holder"),
+                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto"),
                 InlineKeyboardButton("🆘 پشتیبانی", callback_data="a:set:support"),
             ],
             [InlineKeyboardButton("💬 متن خوش‌آمد", callback_data="a:set:welcome")],
@@ -1170,3 +1173,336 @@ async def render_test_settings(q):
 def stock_count_test() -> int:
     from ..storage import test_stock_count
     return test_stock_count()
+
+
+# ======================== Payments: cards + crypto ========================
+
+async def render_payments(q):
+    """Hub for everything that decides where a buyer's money lands."""
+    cards = list_cards()
+    active = next((c for c in cards if c["is_active"]), None)
+    summary = crypto_pay.settings_summary()
+
+    if not cards:
+        card_line = "هیچ کارتی ثبت نشده ⚠️"
+    elif active:
+        card_line = (
+            f"{len(cards)} کارت • فعال: <code>{esc(format_card(active['card_number']))}</code>"
+            f" ({esc(active['holder'])})"
+        )
+    else:
+        card_line = f"{len(cards)} کارت • هیچ‌کدام فعال نیست ⚠️"
+
+    crypto_line = "روشن ✅" if summary["enabled"] else "خاموش ⛔"
+    if summary["network"] != "mainnet":
+        crypto_line += " 🧪 TESTNET"
+    if summary["enabled"]:
+        if summary["rate"]:
+            crypto_line += f" • نرخ هر تتر {money(summary['rate'])}"
+        else:
+            crypto_line += " • نرخ تنظیم نشده ⚠️"
+        ready = [crypto_pay.chain_label(k) for k in summary["enabled_chains"]]
+        crypto_line += "\n🌐 شبکه‌های آماده: " + (", ".join(ready) if ready else "هیچ ⚠️")
+
+    await edit(
+        q,
+        "💳 <b>مدیریت پرداخت‌ها</b>\n\n"
+        f"🏦 کارت‌به‌کارت: {card_line}\n"
+        f"💠 ارز دیجیتال: {crypto_line}\n\n"
+        "خریدار برای کارت‌به‌کارت اول شماره کارت خودش را می‌فرستد تا واریزی قابل تطبیق باشد، "
+        "سپس فاکتور با کارت فعال نمایش داده می‌شود.",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("🏦 کارت‌های پرداخت", callback_data="a:cards", style="primary")],
+            [InlineKeyboardButton("💠 پرداخت با ارز دیجیتال", callback_data="a:crypto", style="primary")],
+            [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
+        ]),
+    )
+
+
+async def render_cards(q):
+    cards = list_cards()
+    rows = []
+    for card in cards:
+        mark = "✅ " if card["is_active"] else "▫️ "
+        bank = f" • {card['bank']}" if card["bank"] else ""
+        rows.append([InlineKeyboardButton(
+            f"{mark}{format_card(card['card_number'])}{bank}",
+            callback_data=f"a:card:{card['id']}",
+        )])
+    rows.append([InlineKeyboardButton("➕ افزودن کارت", callback_data="a:cardsadd", style="success")])
+    rows.append([InlineKeyboardButton("🔙 پرداخت‌ها", callback_data="a:pay")])
+
+    if cards:
+        body = f"{len(cards)} کارت ثبت شده است. کارت فعال با ✅ مشخص می‌شود."
+    else:
+        body = "هنوز کارتی ثبت نشده است. بدون کارت فعال، خرید کارت‌به‌کارت نمایش داده نمی‌شود."
+    await edit(
+        q,
+        "🏦 <b>کارت‌های پرداخت</b>\n\n"
+        f"{body}\n\n"
+        "فقط یک کارت می‌تواند فعال باشد و فاکتور جدید همیشه به کارت فعال اشاره می‌کند. "
+        "فاکتورهای باز، همان کارتی را که هنگام ثبت نمایش داده شده نگه می‌دارند.",
+        InlineKeyboardMarkup(rows),
+    )
+
+
+async def render_card(q, card_id):
+    card = get_card(card_id)
+    if not card:
+        await edit(
+            q, "❌ کارت پیدا نشد.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 کارت‌ها", callback_data="a:cards")]]),
+        )
+        return
+
+    rows = [
+        [InlineKeyboardButton("👤 نام صاحب کارت", callback_data=f"a:cardedit:{card['id']}:holder")],
+        [InlineKeyboardButton("🏦 نام بانک", callback_data=f"a:cardedit:{card['id']}:bank")],
+        [InlineKeyboardButton("📝 یادداشت", callback_data=f"a:cardedit:{card['id']}:note")],
+    ]
+    if not card["is_active"]:
+        rows.append([InlineKeyboardButton(
+            "✅ فعال کردن این کارت", callback_data=f"a:cardact:{card['id']}", style="success"
+        )])
+    rows.append([InlineKeyboardButton(
+        "🗑 حذف کارت", callback_data=f"a:carddel:{card['id']}", style="danger"
+    )])
+    rows.append([InlineKeyboardButton("🔙 کارت‌ها", callback_data="a:cards")])
+
+    await edit(
+        q,
+        f"🏦 <b>کارت {esc(format_card(card['card_number']))}</b>\n\n"
+        f"👤 صاحب کارت: <b>{esc(card['holder'] or '—')}</b>\n"
+        f"🏦 بانک: {esc(card['bank'] or 'نامشخص')}\n"
+        f"📝 یادداشت: {esc(card['note'] or '—')}\n"
+        f"📌 وضعیت: {'فعال ✅' if card['is_active'] else 'غیرفعال'}\n\n"
+        "ℹ️ شماره کارت قابل ویرایش نیست؛ برای تغییر شماره، کارت جدید اضافه و فعال کنید "
+        "تا فاکتورهای باز به کارت اشتباه هدایت نشوند.",
+        InlineKeyboardMarkup(rows),
+    )
+
+
+async def render_card_delete(q, card_id):
+    card = get_card(card_id)
+    if not card:
+        await render_cards(q)
+        return
+    await edit(
+        q,
+        f"🗑 <b>حذف کارت {esc(format_card(card['card_number']))}</b>\n\n"
+        f"👤 {esc(card['holder'])}\n\n"
+        "این کارت از فهرست حذف می‌شود. فاکتورهایی که قبلاً با این کارت صادر شده‌اند تغییری نمی‌کنند."
+        + ("\n\n⚠️ این کارت فعال است؛ پس از حذف، قدیمی‌ترین کارت باقی‌مانده فعال می‌شود."
+           if card["is_active"] else ""),
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "✅ تأیید حذف", callback_data=f"a:carddelok:{card['id']}", style="danger"
+            )],
+            [InlineKeyboardButton("↩️ انصراف", callback_data=f"a:card:{card['id']}")],
+        ]),
+    )
+
+
+async def render_crypto(q):
+    s = crypto_pay.settings_summary()
+    network_line = (
+        "🧪 <b>TESTNET</b> — پرداخت‌های آزمایشی، پول واقعی نیست"
+        if s["network"] != "mainnet"
+        else "🌍 mainnet"
+    )
+    lines = [
+        "💠 <b>پرداخت با ارز دیجیتال</b>",
+        "",
+        f"وضعیت: {'روشن ✅' if s['enabled'] else 'خاموش ⛔'}",
+        f"شبکه: {network_line}",
+        "نرخ هر تتر: "
+        + (f"<b>{money(s['rate'])}</b>" if s["rate"] else "<b>تنظیم نشده ⚠️</b>")
+        + (f" • آخرین به‌روزرسانی: {esc(s['rate_updated_at'])}" if s["rate_updated_at"] else ""),
+        f"مهلت فاکتور: <b>{s['ttl_minutes']} دقیقه</b>",
+        "",
+        "🌐 شبکه‌ها:",
+    ]
+    for key in crypto_pay.chain_keys():
+        configured = key in s["configured"]
+        selected = key in s["selected"]
+        if key in s["enabled_chains"]:
+            state = "فعال ✅"
+        elif selected and not configured:
+            state = "انتخاب شده، اما xpub تنظیم نشده ⚠️"
+        elif selected and not crypto_pay.chain_has_contract(key):
+            state = "انتخاب شده، اما قرارداد توکن تنظیم نشده ⚠️"
+        else:
+            state = "خاموش"
+        lines.append(f" • {esc(crypto_pay.chain_label(key))}: {state}")
+
+    pool = s["pool"]
+    if pool:
+        labels = {
+            "free": "آزاد",
+            "assigned": "تخصیص‌یافته",
+            "swept": "تسویه‌شده",
+            "retired": "بازنشسته",
+        }
+        lines.append("")
+        lines.append("📦 استخر آدرس‌ها:")
+        for key in sorted(pool):
+            parts = ", ".join(
+                f"{labels.get(state, state)}={count}" for state, count in sorted(pool[key].items())
+            )
+            lines.append(f" • {esc(crypto_pay.chain_label(key))}: {esc(parts)}")
+
+    if not s["configured"]:
+        lines += [
+            "",
+            "⚠️ هیچ شبکه‌ای xpub ندارد. مقدار <code>PAYMENTS_TRON_XPUB</code> یا "
+            "<code>PAYMENTS_EVM_XPUB_*</code> را در <code>.env</code> تنظیم کنید و ربات را ری‌استارت کنید.",
+        ]
+
+    rows = [
+        [InlineKeyboardButton(
+            "⛔ خاموش کردن" if s["enabled"] else "✅ روشن کردن",
+            callback_data="a:cryptotoggle",
+            style="danger" if s["enabled"] else "success",
+        )],
+        [
+            InlineKeyboardButton("💱 تعیین نرخ تتر", callback_data="a:cryptorate"),
+            InlineKeyboardButton("🔄 دریافت نرخ خودکار", callback_data="a:cryptorefresh"),
+        ],
+        [InlineKeyboardButton("⏳ مهلت پرداخت", callback_data="a:cryptottl")],
+    ]
+    for key in crypto_pay.chain_keys():
+        label = crypto_pay.chain_label(key)
+        on = key in s["selected"]
+        rows.append([InlineKeyboardButton(
+            f"{'✅' if on else '⬜️'} {label}",
+            callback_data=f"a:cryptochain:{key}",
+        )])
+        if on and key in s["configured"] and crypto_pay.chain_has_contract(key):
+            rows.append([InlineKeyboardButton(
+                f"📦 ساخت آدرس {label}", callback_data=f"a:cryptoseed:{key}"
+            )])
+    rows.append([InlineKeyboardButton("🏦 آدرس برداشت", callback_data="a:paywithdraw")])
+    rows.append([InlineKeyboardButton("🔙 پرداخت‌ها", callback_data="a:pay")])
+
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+async def render_withdrawals(q):
+    """Where funds go, and the fact that moving them is a manual job.
+
+    There is no auto-sweep: the bot holds no signing key, so it cannot send a
+    transfer even if it wanted to. This screen exists to answer the two
+    questions the operator actually has when they decide to withdraw — "to which
+    address?" and "which of my deposit addresses hold money?".
+    """
+    rows = []
+    lines = [
+        "🏦 <b>برداشت (دستی)</b>",
+        "",
+        "ربات کلید خصوصی ندارد و <b>هیچ برداشت خودکاری</b> انجام نمی‌دهد.",
+        "برای برداشت: به آدرس مقصدِ زیر واریز کنید، سپس از کیف پول خودتان USDT را منتقل کنید.",
+        "",
+    ]
+    for key in crypto_pay.chain_keys():
+        if key not in crypto_pay.enabled_chains():
+            continue
+        target = crypto_pay.withdraw_address(key)
+        label = crypto_pay.chain_label(key)
+        symbol = crypto_pay.native_symbol(key)
+        if target:
+            lines.append(f"✅ <b>{esc(label)}</b>")
+            lines.append(f"<code>{esc(target)}</code>")
+        else:
+            lines.append(f"⚠️ <b>{esc(label)}</b>: آدرس مقصد تنظیم نشده")
+        rows.append([InlineKeyboardButton(
+            f"🏦 مقصد {label}", callback_data=f"a:paywithdrawset:{key}"
+        )])
+        rows.append([InlineKeyboardButton(
+            f"📋 آدرس‌های {label} ({symbol})", callback_data=f"a:payaddrs:{key}"
+        )])
+        lines.append("")
+
+    if not rows:
+        lines.append("⚠️ هیچ شبکه‌ای فعال نیست؛ ابتدا یک شبکه را در صفحه قبل فعال کنید.")
+
+    lines.append(
+        f"ℹ️ هر آدرس Tron برای ارسال به حدود ۱.۵ TRX و هر آدرس BEP20 به کمی BNB نیاز دارد."
+    )
+    rows.append([InlineKeyboardButton("🔙 پرداخت کریپتو", callback_data="a:crypto")])
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+async def render_withdraw_prompt(q, chain_key: str):
+    key = str(chain_key or "").strip().lower()
+    if key not in crypto_pay.enabled_chains():
+        await render_withdrawals(q)
+        return
+    kind = "Tron (TRC20)" if key == "tron" else "EVM (BEP20)"
+    current = crypto_pay.withdraw_address(key)
+    await edit(
+        q,
+        f"🏦 <b>آدرس مقصد برداشت — {esc(crypto_pay.chain_label(key))}</b>\n\n"
+        + (f"مقدار فعلی:\n<code>{esc(current)}</code>\n\n" if current else "")
+        + f"یک آدرس {kind} بفرست تا به‌عنوان مقصد برداشت ذخیره شود.\n"
+        "checksum آدرس بررسی می‌شود؛ یک کاراکتر اشتباه یعنی پول از دست رفته.",
+        InlineKeyboardMarkup([[
+            InlineKeyboardButton("🔙 برداشت‌ها", callback_data="a:paywithdraw")
+        ]]),
+    )
+
+
+async def render_chain_addresses(
+    q, chain_key: str, balances=None, error: str = "", checked=None
+):
+    """The deposit addresses on a chain, so a manual withdrawal can start from them."""
+    key = str(chain_key or "").strip().lower()
+    if key not in crypto_pay.chain_keys():
+        await render_withdrawals(q)
+        return
+
+    addresses = crypto_pay.chain_addresses(key, limit=20)
+    label = crypto_pay.chain_label(key)
+    symbol = crypto_pay.native_symbol(key)
+    asked = set(checked or ())
+    states = {
+        "free": "آزاد", "assigned": "در حال استفاده",
+        "swept": "برداشت‌شده", "retired": "بازنشسته",
+    }
+    lines = [f"📋 <b>آدرس‌های {esc(label)}</b>", ""]
+    if not addresses:
+        lines.append("آدرسی ساخته نشده است.")
+    for item in addresses:
+        state = states.get(item["state"], item["state"])
+        line = f"<code>{esc(item['address'])}</code>\n   {esc(state)}"
+        if item["address"] in asked:
+            if item["address"] in (balances or {}):
+                slot = (balances or {})[item["address"]]
+                token = crypto_pay.format_token(slot.get("token", 0), key)
+                native = crypto_pay.format_token(slot.get("native", 0), key)
+                line += f" • <b>{esc(token)} USDT</b> • {esc(native)} {esc(symbol)}"
+            else:
+                # We asked and the read failed. Showing 0 here would look like an
+                # empty address and get skipped during a withdrawal.
+                line += " • موجودی نامشخص ⚠️"
+        lines.append(line)
+    if error:
+        lines.append("")
+        lines.append(f"⚠️ {esc(error)}")
+    if balances is None and addresses:
+        used = sum(1 for item in addresses if str(item["state"]) != "free")
+        if used:
+            lines.append("")
+            lines.append(
+                f"🩺 «بررسی موجودی» موجودی {used} آدرسِ استفاده‌شده را می‌خواند. "
+                "آدرس‌های آزاد هرگز به خریدار نشان داده نشده‌اند و خالی‌اند."
+            )
+        else:
+            lines.append("")
+            lines.append("ℹ️ هنوز هیچ آدرسی استفاده نشده؛ موجودی همه صفر است.")
+
+    rows = [
+        [InlineKeyboardButton("🩺 بررسی موجودی", callback_data=f"a:payaddrs:{key}:bal")],
+        [InlineKeyboardButton("🏦 برداشت‌ها", callback_data="a:paywithdraw")],
+    ]
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+

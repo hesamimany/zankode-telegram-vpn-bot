@@ -1,0 +1,382 @@
+# -*- coding: utf-8 -*-
+"""Crypto payments: Toman->USDT conversion, invoice binding and settlement.
+
+The rules this file pins down:
+
+* a shop with no rate set refuses to create an invoice instead of guessing one;
+* an invoice is bound to exactly one open order and carries the amount the
+  buyer was shown;
+* only a chain read settles an order, and it does so at most once;
+* a payment that lands on a closed order is escalated to a human, never
+  auto-credited.
+"""
+import os
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from zankode import storage, ui
+from zankode.payments import crypto as crypto_pay
+from zankode.payments.core.chains.base import Transfer
+from zankode.payments.core.invoices import expire_due_invoices, get_invoice
+from zankode.payments.core.ledger import apply_transfers
+from zankode.utils import now
+
+# m/44'/195'/0' of the BIP39 test mnemonic ("abandon ... about"), the same
+# account-level xpub payments-core derives its fixtures from.
+TEST_TRON_XPUB = (
+    "xpub6D1AabNHCupeiLM65ZR9UStMhJ1vCpyV4XbZdyhMZBiJXALQtmn9p42VTQckoHVn8WNqS7dqn"
+    "JokZHAHcHGoaQgmv8D45oNUKx6DZMNZBCd"
+)
+
+RATE = 100_000        # Toman per USDT
+PRICE = 250_000       # Toman -> 2.50 USDT
+
+
+class _User:
+    def __init__(self, uid):
+        self.id = uid
+        self.username = f"u{uid}"
+        self.full_name = f"User {uid}"
+        self.first_name = f"User {uid}"
+        self.last_name = ""
+
+
+def _context():
+    """Minimal PTB context: notify helpers only need ``.bot``."""
+    return SimpleNamespace(bot=AsyncMock(), application=SimpleNamespace(bot_data={}))
+
+
+class _CryptoTestBase(unittest.IsolatedAsyncioTestCase):
+    # Every env var these tests read or blank. Captured before the fixture runs
+    # and restored after, so a developer's real .env never leaks into a test and
+    # a test never leaks into the next one.
+    ENV_KEYS = (
+        "PAYMENTS_DB_URL", "PAYMENTS_NETWORK", "PAYMENTS_TRONGRID",
+        "PAYMENTS_TRON_XPUB", "PAYMENTS_EVM_XPUB_BSC", "PAYMENTS_EVM_XPUB_POLYGON",
+        "PAYMENTS_EVM_XPUB_ETHEREUM", "PAYMENTS_CONTRACT_TRON",
+        "PAYMENTS_CONTRACT_BSC", "PAYMENTS_CONTRACT_POLYGON",
+        "PAYMENTS_CONTRACT_ETHEREUM",
+    )
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_db = storage.DB_PATH
+        self._old_env = {k: os.environ.get(k) for k in self.ENV_KEYS}
+        storage.DB_PATH = Path(self._tmp.name) / "config_shop.db"
+        storage.init_db()
+        os.environ["PAYMENTS_DB_URL"] = f"sqlite:///{Path(self._tmp.name) / 'payments.db'}"
+        # Hermetic fixture: a developer's real .env must not change what these
+        # tests observe. Blank every xpub/contract first, then set only what the
+        # case needs, so "no xpub configured" really means none.
+        for key in self.ENV_KEYS:
+            if key != "PAYMENTS_DB_URL":
+                os.environ[key] = ""
+        os.environ["PAYMENTS_TRON_XPUB"] = TEST_TRON_XPUB
+        storage.set_setting("crypto_enabled", "1")
+        storage.set_setting("crypto_chains", "tron")
+        storage.set_setting("crypto_usdt_toman", str(RATE))
+        crypto_pay.reset_state()
+        # Tron invoices come from a pre-activated address pool (a fresh Tron
+        # address cannot send until funded), so an operator seeds it from the
+        # panel before the first invoice. Same here.
+        created, error = crypto_pay.seed_address_pool("tron", 10)
+        self.assertEqual(error, "")
+        self.assertEqual(created, 10)
+
+    def tearDown(self):
+        crypto_pay.reset_state()
+        storage.DB_PATH = self._old_db
+        for key, value in self._old_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self._tmp.cleanup()
+    def make_order(self, uid=601, price=PRICE):
+        storage.upsert_user(_User(uid))
+        stamp = now()
+        with storage.db() as c:
+            cur = c.execute(
+                "INSERT INTO plans(title,price,description,duration_days,provision_mode,"
+                "xui_inbound_ids,xui_traffic_gb,xui_ip_limit,stock_limit,is_active,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,0,1,?,?)",
+                ("crypto plan", price, "", 30, "inventory", "", 0, 1, stamp, stamp),
+            )
+            plan_id = int(cur.lastrowid)
+        return storage.create_order(uid, storage.get_plan(plan_id), storage.iran_now(), "test")
+
+    def mark_paid(self, order, *, amount_atoms=None, confirmations=25, tx_id="tx-1"):
+        """Insert a confirmed on-chain transfer for this order's invoice.
+
+        This is the same path a real adapter feeds, minus the network: the
+        adapter's job is to produce a ``Transfer``, the ledger's is to credit it.
+        """
+        settings = crypto_pay.build_settings()
+        invoice_id = order["crypto_invoice_id"]
+        amount = int(amount_atoms if amount_atoms is not None else order["crypto_expected_atoms"])
+        transfer = Transfer(
+            chain="tron",
+            tx_id=tx_id,
+            log_index=0,
+            from_address="TFromAddressForTests000000000000",
+            to_address=order["crypto_address"],
+            amount_atoms=amount,
+            block_number=1_000,
+            block_hash="",
+            confirmations=confirmations,
+        )
+        with crypto_pay._session_factory()() as session:
+            invoice = get_invoice(session, invoice_id)
+            apply_transfers(session, settings, invoice, [transfer])
+            return invoice.status
+
+
+class CryptoAmountTest(_CryptoTestBase):
+    async def test_toman_is_converted_at_the_admin_rate(self):
+        self.assertEqual(crypto_pay.amount_for_order(PRICE), "2.50")
+        self.assertEqual(crypto_pay.amount_for_order(RATE), "1.00")
+
+    async def test_conversion_rounds_up_so_the_shop_never_undercharges(self):
+        self.assertEqual(crypto_pay.amount_for_order(PRICE + 1), "2.51")
+
+    async def test_no_rate_means_refusal_not_a_guessed_price(self):
+        storage.set_setting("crypto_usdt_toman", "0")
+        with self.assertRaises(crypto_pay.CryptoError):
+            crypto_pay.amount_for_order(PRICE)
+
+    async def test_bsc_uses_eighteen_decimals_and_tron_six(self):
+        from zankode.payments.core.config import CHAINS
+        self.assertEqual(CHAINS["tron"].decimals, 6)
+        self.assertEqual(CHAINS["bsc"].decimals, 18)
+
+
+class CryptoInvoiceTest(_CryptoTestBase):
+    async def test_invoice_is_bound_to_the_order_it_was_created_for(self):
+        oid = self.make_order()
+        order = storage.get_order(oid)
+        info = crypto_pay.create_invoice_for_order(order, "tron")
+
+        order = storage.get_order(oid)
+        self.assertEqual(order["payment_method"], "crypto")
+        self.assertEqual(order["crypto_invoice_id"], info["invoice_id"])
+        self.assertEqual(order["crypto_chain"], "tron")
+        self.assertEqual(order["crypto_amount"], "2.5")
+        self.assertTrue(str(order["crypto_address"]).startswith("T"))
+        self.assertTrue(order["crypto_expires_at"])
+
+        view = crypto_pay.invoice_view(info["invoice_id"])
+        self.assertEqual(view["status"], "pending")
+        self.assertEqual(view["address"], order["crypto_address"])
+
+    async def test_chain_must_be_enabled_and_derivable(self):
+        oid = self.make_order()
+        order = storage.get_order(oid)
+        with self.assertRaises(crypto_pay.CryptoError):
+            crypto_pay.create_invoice_for_order(order, "bsc")     # no BSC xpub
+
+        storage.set_setting("crypto_chains", "tron,bsc")
+        with self.assertRaises(crypto_pay.CryptoError):
+            crypto_pay.create_invoice_for_order(order, "bsc")
+
+    async def test_disabled_crypto_refuses_invoice_creation(self):
+        storage.set_setting("crypto_enabled", "0")
+        oid = self.make_order()
+        with self.assertRaises(crypto_pay.CryptoError):
+            crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+
+    async def test_two_orders_never_share_an_address(self):
+        first = crypto_pay.create_invoice_for_order(storage.get_order(self.make_order(701)), "tron")
+        second = crypto_pay.create_invoice_for_order(storage.get_order(self.make_order(702)), "tron")
+        self.assertNotEqual(first["address"], second["address"])
+
+
+class CryptoNetworkTest(_CryptoTestBase):
+    async def test_testnet_invoices_are_marked_and_need_a_contract(self):
+        os.environ["PAYMENTS_NETWORK"] = "testnet"
+        crypto_pay.reset_state()
+
+        self.assertEqual(crypto_pay.network(), "testnet")
+        self.assertIn("Nile", crypto_pay.chain_label("tron"))
+        self.assertTrue(crypto_pay.chain_has_contract("tron"))       # canonical test USDT
+        self.assertFalse(crypto_pay.chain_has_contract("polygon"))   # none on Amoy
+
+        created, error = crypto_pay.seed_address_pool("tron", 3)
+        self.assertEqual(error, "")
+        self.assertGreater(created, 0)
+
+        oid = self.make_order(801)
+        crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        order = storage.get_order(oid)
+        self.assertEqual(order["crypto_network"], "testnet")
+        # A testnet invoice must announce itself, or a buyer pays worthless
+        # tokens believing it was a real payment.
+        self.assertIn("TESTNET", ui.payment_text(order))
+
+        # A chain with no contract can never be watched, so it is not offered.
+        storage.set_setting("crypto_chains", "tron,polygon")
+        os.environ["PAYMENTS_EVM_XPUB_POLYGON"] = TEST_TRON_XPUB
+        self.assertIn("polygon", crypto_pay.configured_chains())
+        self.assertNotIn("polygon", crypto_pay.enabled_chains())
+        self.assertIn("polygon", crypto_pay.missing_contracts())
+
+    async def test_invalid_network_env_falls_back_to_mainnet(self):
+        os.environ["PAYMENTS_NETWORK"] = "regtest"
+        crypto_pay.reset_state()
+        self.assertEqual(crypto_pay.network(), "mainnet")
+        self.assertEqual(crypto_pay.build_settings().network, "mainnet")
+
+    async def test_chain_selection_reads_the_configured_network_registry(self):
+        # selected_chains()/toggle_chain() used to validate against the mainnet
+        # alias, so a chain that exists only on one network would be dropped (or
+        # accepted) by accident. They must read the configured network.
+        os.environ["PAYMENTS_NETWORK"] = "testnet"
+        crypto_pay.reset_state()
+        storage.set_setting("crypto_chains", "tron")
+        self.assertEqual(crypto_pay.selected_chains(), ["tron"])
+        self.assertEqual(set(crypto_pay.chain_keys()),
+                         {"tron", "bsc", "polygon", "ethereum"})
+        self.assertFalse(crypto_pay.toggle_chain("dogecoin"))
+
+        # A chain that cannot be watched (no token contract on this network) is
+        # refused when seeding, with the reason that names the real problem —
+        # not the xpub message, which is already satisfied here.
+        os.environ["PAYMENTS_EVM_XPUB_POLYGON"] = TEST_TRON_XPUB
+        created, error = crypto_pay.seed_address_pool("polygon", 3)
+        self.assertEqual(created, 0)
+        self.assertIn("قرارداد توکن", error)
+
+
+class CryptoSettlementTest(_CryptoTestBase):
+    async def test_confirmed_payment_approves_the_order_exactly_once(self):
+        oid = self.make_order()
+        crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        self.assertEqual(self.mark_paid(storage.get_order(oid)), "paid")
+
+        context = _context()
+        self.assertEqual(await crypto_pay.settle_pending_orders(context), 1)
+
+        order = storage.get_order(oid)
+        self.assertEqual(order["status"], storage.APPROVED)
+        self.assertEqual(order["crypto_status"], "paid")
+        self.assertTrue(order["crypto_settled_at"])
+        self.assertEqual(context.bot.send_message.await_count, 1)
+
+        # A second pass must not approve or notify again.
+        self.assertEqual(await crypto_pay.settle_pending_orders(context), 0)
+        self.assertEqual(context.bot.send_message.await_count, 1)
+
+    async def test_below_the_confirmation_window_credits_nothing(self):
+        oid = self.make_order()
+        crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        self.assertEqual(self.mark_paid(storage.get_order(oid), confirmations=3), "pending")
+
+        await crypto_pay.settle_pending_orders(_context())
+        self.assertEqual(storage.get_order(oid)["status"], storage.AWAIT_RECEIPT)
+
+    async def test_dust_below_the_credit_floor_does_not_settle(self):
+        oid = self.make_order()
+        crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        # 0.5 USDT: confirmed, but under min_credit_atoms (1 USDT at 6 decimals).
+        self.mark_paid(storage.get_order(oid), amount_atoms=500_000)
+
+        await crypto_pay.settle_pending_orders(_context())
+        self.assertEqual(storage.get_order(oid)["status"], storage.AWAIT_RECEIPT)
+
+    async def test_payment_on_a_cancelled_order_is_escalated_not_credited(self):
+        oid = self.make_order()
+        crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        storage.update_status(oid, storage.CANCELLED)
+        self.mark_paid(storage.get_order(oid))
+
+        with patch.object(crypto_pay, "notify_admins", new=AsyncMock(return_value=1)) as alert:
+            await crypto_pay.settle_pending_orders(_context())
+
+        self.assertEqual(storage.get_order(oid)["status"], storage.CANCELLED)
+        self.assertEqual(alert.await_count, 1)
+        self.assertIn("سفارش بسته", alert.await_args.args[2])
+
+    async def test_expired_invoice_is_reported_to_the_buyer_once(self):
+        oid = self.make_order()
+        info = crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+
+        settings = crypto_pay.build_settings()
+        with crypto_pay._session_factory()() as session:
+            invoice = get_invoice(session, info["invoice_id"])
+            # Past the expiry *and* past the grace window: a payment that lands
+            # inside the grace window is still honoured by design.
+            invoice.expires_at = invoice.created_at - timedelta(hours=2)
+            session.commit()
+            expire_due_invoices(session, settings)
+
+        context = _context()
+        await crypto_pay.settle_pending_orders(context)
+        order = storage.get_order(oid)
+        self.assertEqual(order["crypto_status"], "expired")
+        self.assertEqual(order["status"], storage.AWAIT_RECEIPT)
+        self.assertEqual(context.bot.send_message.await_count, 1)
+
+        # Nothing new to say on the next pass.
+        await crypto_pay.settle_pending_orders(context)
+        self.assertEqual(context.bot.send_message.await_count, 1)
+
+    async def test_crypto_invoice_text_carries_the_amount_address_and_network(self):
+        from zankode import ui
+        oid = self.make_order()
+        info = crypto_pay.create_invoice_for_order(storage.get_order(oid), "tron")
+        text = ui.payment_text(storage.get_order(oid))
+
+        self.assertIn("2.5 USDT", text)
+        self.assertIn(info["address"], text)
+        self.assertIn("Tron", text)
+        self.assertNotIn("شماره کارت جهت واریز", text)
+
+
+class CryptoPersistenceTest(unittest.IsolatedAsyncioTestCase):
+    """The invoice DB must live on the container's persistent volume.
+
+    If it does not, a redeploy deletes the invoices while orders still reference
+    them: settlement stops silently and a new invoice can re-lease an address
+    that already holds money. The check is cheap, so it runs at startup.
+    """
+
+    def setUp(self):
+        self._old_env = os.environ.get("PAYMENTS_DB_URL")
+        self._old_volume = crypto_pay.DATA_VOLUME
+        self._tmp = tempfile.TemporaryDirectory()
+        crypto_pay.DATA_VOLUME = Path(self._tmp.name)
+
+    def tearDown(self):
+        crypto_pay.DATA_VOLUME = self._old_volume
+        if self._old_env is None:
+            os.environ.pop("PAYMENTS_DB_URL", None)
+        else:
+            os.environ["PAYMENTS_DB_URL"] = self._old_env
+        self._tmp.cleanup()
+
+    async def test_a_db_inside_the_volume_is_accepted(self):
+        os.environ["PAYMENTS_DB_URL"] = f"sqlite:///{Path(self._tmp.name) / 'payments.db'}"
+        self.assertEqual(crypto_pay.persistence_warning(), "")
+
+    async def test_a_db_outside_the_volume_is_reported(self):
+        os.environ["PAYMENTS_DB_URL"] = "sqlite:////app/payments.db"
+        warning = crypto_pay.persistence_warning()
+        self.assertIn("/app/payments.db", warning)
+        self.assertIn("PAYMENTS_DB_URL", warning)
+
+    async def test_a_server_backed_db_needs_no_check(self):
+        os.environ["PAYMENTS_DB_URL"] = "postgresql://u:p@db:5432/payments"
+        self.assertEqual(crypto_pay.persistence_warning(), "")
+
+    async def test_outside_the_container_there_is_nothing_to_warn_about(self):
+        # Dev machines and CI have no /data; warning there would be noise.
+        crypto_pay.DATA_VOLUME = Path(self._tmp.name) / "not-a-volume"
+        os.environ["PAYMENTS_DB_URL"] = "sqlite:////app/payments.db"
+        self.assertEqual(crypto_pay.persistence_warning(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
