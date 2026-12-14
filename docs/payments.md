@@ -275,6 +275,9 @@ send `PAYMENTS_TRONGRID_API_KEY` — anonymous limits are far tighter.
 
 ### Keeping the vendored core current
 
+Python 3.11+ is required: the vendored core imports `datetime.UTC`. The image
+runs 3.12 and CI tests 3.11 and 3.12.
+
 `zankode/payments/core` is a copy of `../payments-core/src/payments_core`. When
 upstream changes, re-copy it and re-run this bot's suite:
 
