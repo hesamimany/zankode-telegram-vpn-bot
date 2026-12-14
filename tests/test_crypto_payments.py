@@ -384,7 +384,13 @@ class CryptoPersistenceTest(unittest.IsolatedAsyncioTestCase):
 
 
 class _CryptoSettingsBase(unittest.IsolatedAsyncioTestCase):
-    """Isolate the payment env, without the DB/pool setup the invoice tests need."""
+    """Isolate the payment env, without the DB/pool setup the invoice tests need.
+
+    ``build_settings()`` reads the invoice TTL out of the bot's settings table, so
+    this needs its own initialised database. Without it the tests pass or fail
+    depending on whether an earlier class left a usable ``DB_PATH`` behind —
+    which is exactly what happened: green locally, red in CI.
+    """
 
     ENV_KEYS = (
         "PAYMENTS_DB_URL", "PAYMENTS_NETWORK", "PAYMENTS_TRON_XPUB",
@@ -394,21 +400,27 @@ class _CryptoSettingsBase(unittest.IsolatedAsyncioTestCase):
     )
 
     def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old_db = storage.DB_PATH
         self._old_env = {k: os.environ.get(k) for k in self.ENV_KEYS}
+        storage.DB_PATH = Path(self._tmp.name) / "config_shop.db"
+        storage.init_db()
         for key in self.ENV_KEYS:
             os.environ.pop(key, None)
-        os.environ["PAYMENTS_DB_URL"] = f"sqlite:///{Path(tempfile.mkdtemp()) / 'p.db'}"
+        os.environ["PAYMENTS_DB_URL"] = f"sqlite:///{Path(self._tmp.name) / 'p.db'}"
         os.environ["PAYMENTS_TRON_XPUB"] = TEST_TRON_XPUB
         os.environ["PAYMENTS_EVM_XPUB_BSC"] = TEST_EVM_XPUB
         crypto_pay.reset_state()
 
     def tearDown(self):
         crypto_pay.reset_state()
+        storage.DB_PATH = self._old_db
         for key, value in self._old_env.items():
             if value is None:
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
+        self._tmp.cleanup()
 
 
 class PaymentsPackageTest(unittest.IsolatedAsyncioTestCase):
