@@ -97,9 +97,11 @@ Upgrade deliberately (read its changelog, run this bot's suite), never by
 floating to the latest major. A test asserts no `zankode/payments/core` directory
 reappears, because a vendored fork silently drifts.
 
-The package keeps its own SQLAlchemy database (`payments.db` next to
-`config_shop.db`, or `PAYMENTS_DB_URL`). The bot only reads invoice status from
-it, so the watcher can be moved to a separate host later without touching the
+The package keeps its own SQLAlchemy database, on the bot's own Postgres in the
+`payments` database — same server and credentials, so there is one store to back
+up. `PAYMENTS_DB_URL` overrides it; on a SQLite bot (local runs, tests) it falls
+back to `payments.db` next to `config_shop.db`. The bot only reads invoice status
+from it, so the watcher can be moved to a separate host later without touching the
 bot.
 
 What the core guarantees, and what the tests prove:
@@ -162,8 +164,9 @@ PAYMENTS_TRONSCAN_API_KEY=
 # PAYMENTS_CONTRACT_POLYGON=0x...
 # PAYMENTS_CONTRACT_ETHEREUM=0x...
 
-# Optional: move the crypto database
-PAYMENTS_DB_URL=sqlite:////data/payments.db
+# Optional: override the ledger DSN. Unset -> the bot's own Postgres, database
+# "payments". Needs `payments-core[postgres]` (already in requirements.txt).
+# PAYMENTS_DB_URL=postgresql+psycopg://user:pass@host:5432/payments
 ```
 
 A chain is only offered when it is **both** toggled on in the panel **and** has

@@ -22,6 +22,8 @@
 - Bulk inbound update per plan: **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies one inbound set to every live 3X-UI client of the plan (attach missing, detach previous), updates the local mapping, and updates the plan default for future purchases.
 
 ### Fixed
+- The crypto invoice ledger now lives in the bot's own Postgres (`payments` database) instead of a separate SQLite file: same server and credentials, so it is covered by the database backup and there is one store to operate. `PAYMENTS_DB_URL` still overrides it; a SQLite bot keeps the old side-by-side file for local runs.
+- Card inserts go through the backend-neutral `RETURNING id` helper. On PostgreSQL `cursor.lastrowid` is `None`, so the legacy-card import at startup crashed the bot before polling began.
 - Wallet top-up screens and the settings page read the active card from the card table instead of the legacy `card_number` setting, so they can no longer show a card the panel does not list.
 - The settings screen no longer offers a free-text "card number" / "card holder" field: card changes go through the card section, which keeps one source of truth and a full edit history in `audit`.
 - A crypto payment that lands on an order cancelled in the meantime is escalated to an admin with the chain and amount instead of being dropped by the settlement pass.

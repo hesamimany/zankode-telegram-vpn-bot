@@ -52,8 +52,10 @@ services:
       PAYMENTS_RPC_BSC: ${PAYMENTS_RPC_BSC:-}
       PAYMENTS_RPC_POLYGON: ${PAYMENTS_RPC_POLYGON:-}
       PAYMENTS_RPC_ETHEREUM: ${PAYMENTS_RPC_ETHEREUM:-}
-      # Must sit on the mounted volume; app.py logs an error at startup if not.
-      PAYMENTS_DB_URL: ${PAYMENTS_DB_URL:-sqlite:////data/payments.db}
+      # Unset -> derived from the bot's own Postgres (database "payments"), so the
+      # ledger shares the server and credentials the bot already uses. Set it to
+      # override; a SQLite file is only for local runs.
+      PAYMENTS_DB_URL: ${PAYMENTS_DB_URL:-}
     volumes:
       - zankode-data:/data
       - /opt/gateway/zankode.env:/run/secrets/zankode.env:ro

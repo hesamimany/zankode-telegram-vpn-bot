@@ -30,8 +30,11 @@ import time
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from ..config import DB_PATH, log, premium_html
+from ..db import dsn as bot_db_dsn
+from ..db import is_postgres
 from ..notify import notify_admins
 from ..roles import CAP_PAYMENTS
 from ..storage import (
@@ -157,10 +160,45 @@ def toggle_chain(key: str) -> bool:
     return state
 
 
+PAYMENTS_DB_NAME = "payments"
+
+
+def _ledger_url_from_bot_db() -> str:
+    """Point the ledger at the bot's own Postgres, on its own database.
+
+    The bot already runs on Postgres in production, so the ledger belongs on the
+    same server instead of a second SQLite file: one store to back up, one place
+    where an operator looks. Only the database name differs, which means the
+    credentials are not duplicated into a second env var that can drift.
+
+    The driver is spelled out (``postgresql+psycopg``) because SQLAlchemy would
+    otherwise resolve a bare ``postgresql://`` to psycopg2, which is not
+    installed — the project ships psycopg 3.
+    """
+    if not is_postgres():
+        return ""
+    raw = bot_db_dsn()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    if not parts.netloc:
+        return ""
+    return urlunsplit(("postgresql+psycopg", parts.netloc, f"/{PAYMENTS_DB_NAME}", parts.query, ""))
+
+
 def crypto_db_url() -> str:
+    """The invoice ledger's DSN.
+
+    Order of precedence: ``PAYMENTS_DB_URL`` (explicit override) -> the bot's own
+    Postgres, database ``payments`` -> a SQLite file beside the bot database for
+    local runs and tests, which have no server to talk to.
+    """
     explicit = os.getenv("PAYMENTS_DB_URL", "").strip()
     if explicit:
         return explicit
+    derived = _ledger_url_from_bot_db()
+    if derived:
+        return derived
     return f"sqlite:///{Path(DB_PATH).parent / 'payments.db'}"
 
 
@@ -186,8 +224,9 @@ def persistence_warning() -> str:
     except ValueError:
         return (
             f"crypto invoice DB {path} is outside the persistent volume "
-            f"{DATA_VOLUME}; set PAYMENTS_DB_URL=sqlite:////data/payments.db "
-            "or invoices (and the address pool) will be lost on redeploy"
+            f"{DATA_VOLUME}; invoices (and the address pool) are lost on "
+            "redeploy. Leave PAYMENTS_DB_URL unset to use the bot's own Postgres "
+            "(database \"payments\"), or point it inside the volume"
         )
     return ""
 
