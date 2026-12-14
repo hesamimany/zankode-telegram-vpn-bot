@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from ..storage import audit, db, now, set_setting, setting
+from ..storage import _insert_returning_id, audit, db, now, set_setting, setting
 from ..utils import normalize_digits
 
 # Issuer identification numbers (first six digits) for Iranian bank cards.
@@ -226,12 +226,15 @@ def add_card(
         if existing:
             return None, "این شماره کارت قبلاً ثبت شده است."
         stamp = now()
-        cur = c.execute(
+        # Backend-neutral: SQLite exposes lastrowid, Postgres needs RETURNING id.
+        # Using lastrowid directly crashed startup on Postgres in the legacy-card
+        # import below, where this INSERT actually runs.
+        new_id = _insert_returning_id(
+            c,
             "INSERT INTO payment_cards(card_number,holder,bank,note,is_active,created_at,updated_at) "
             "VALUES(?,?,?,?,0,?,?)",
             (number, holder[:80], (bank or bank_for(number))[:60], str(note or "")[:200], stamp, stamp),
         )
-        new_id = int(cur.lastrowid)
         has_active = c.execute(
             "SELECT 1 FROM payment_cards WHERE is_active=1 LIMIT 1"
         ).fetchone()

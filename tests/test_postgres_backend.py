@@ -89,6 +89,7 @@ class PostgresBackendTests(unittest.TestCase):
         # leave the scratch DB clean for the next test
         with storage.db() as c:
             tables = [
+                "payment_cards",
                 "test_claims", "test_inventory", "test_reviews", "user_notes",
                 "wallet_transactions", "wallet_topups", "gift_codes",
                 "xui_services", "referral_commissions", "referral_rewards",
@@ -211,6 +212,27 @@ class PostgresBackendTests(unittest.TestCase):
                    "VALUES(?,?,?,?)", (None, "seqprobe2", "", "n"))
         self.assertGreater(int(new_id), 9999,
                            f"sequence not synced: got id {new_id} after 9999")
+
+    def test_legacy_card_import_runs_on_postgres(self):
+        """main() imports the legacy card setting; it must not need lastrowid.
+
+        This is the path that crash-looped production: Postgres has no
+        cursor.lastrowid, so add_card() raised TypeError out of main() before
+        the bot could start. The insert must go through the RETURNING helper.
+        """
+        from zankode.payments import cards
+        storage.set_setting("card_number", "6037991155442233")
+        storage.set_setting("card_holder", "PG Holder")
+        try:
+            new_id = cards.ensure_legacy_card()
+            self.assertIsInstance(new_id, int)
+            self.assertIsNotNone(cards.get_card(new_id))
+            self.assertEqual(cards.count_cards(), 1)
+            self.assertIsNone(cards.ensure_legacy_card(),
+                              "the import must stay idempotent")
+        finally:
+            storage.set_setting("card_number", "")
+            storage.set_setting("card_holder", "")
 
     def test_fractional_values_survive(self):  # noqa: D401
         storage.upsert_user(_user(8005, "frac", "Frac"))

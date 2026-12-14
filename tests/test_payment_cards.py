@@ -215,5 +215,27 @@ class OrderCardSnapshotTest(_CardTestBase):
         self.assertFalse(storage.set_payer_card(oid, GOOD_CARD_2))
 
 
+class CardBackendPortabilityTest(unittest.TestCase):
+    """The card store must work on SQLite and Postgres alike.
+
+    SQLite has ``cursor.lastrowid``; Postgres does not. Reading it directly works
+    locally and crashes only in production — and in the legacy-card import the
+    insert runs from ``main()``, so a deploy crash-looped instead of starting.
+    Inserts go through ``storage._insert_returning_id``.
+    """
+
+    def test_card_insert_does_not_read_lastrowid(self):
+        source = (Path(__file__).resolve().parent.parent
+                  / "zankode" / "payments" / "cards.py").read_text(encoding="utf-8")
+        offending = [
+            line.strip() for line in source.splitlines()
+            if ".lastrowid" in line and not line.lstrip().startswith("#")
+        ]
+        self.assertEqual(
+            offending, [],
+            "cards.py must insert via storage._insert_returning_id, not .lastrowid",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
