@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from telegram.error import TelegramError
 
+from zankode import config as zconfig
 from zankode import services, storage
 
 
@@ -35,6 +36,13 @@ class _FakeBot:
 class ServiceReliabilityTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self._old_db_path = storage.DB_PATH
+        # Admin alerts are routed to the configured owner plus any granted role,
+        # so a run without ADMIN_USER_ID has nobody to notify.
+        self._old_admin_id = storage.ADMIN_USER_ID
+        self._old_config_admin_id = zconfig.ADMIN_USER_ID
+        storage.ADMIN_USER_ID = 900
+        zconfig.ADMIN_USER_ID = 900
+        storage.invalidate_role_cache()
         self._tmp = tempfile.TemporaryDirectory()
         storage.DB_PATH = Path(self._tmp.name) / "config_shop.db"
         storage.init_db()
@@ -50,6 +58,9 @@ class ServiceReliabilityTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         storage.DB_PATH = self._old_db_path
+        storage.ADMIN_USER_ID = self._old_admin_id
+        zconfig.ADMIN_USER_ID = self._old_config_admin_id
+        storage.invalidate_role_cache()
         self._tmp.cleanup()
 
     async def test_low_stock_failure_is_retried_instead_of_suppressed(self):

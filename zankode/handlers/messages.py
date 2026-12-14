@@ -5,6 +5,8 @@ from ..config import *
 from .. import config as cfg
 from ..utils import *
 from ..storage import *
+from ..roles import CAP_TICKETS, can_action
+from ..notify import notify_admins_copy
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
@@ -249,22 +251,16 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not t or t["status"] != "open":
             clear_action(u.id); return
         try:
-            await context.bot.send_message(
-                ADMIN_USER_ID,
+            await notify_admins_copy(
+                context, CAP_TICKETS,
+                m.chat_id, m.message_id,
                 f"🎫 <b>پیام تیکت #{tid}</b>\n"
                 f"👤 {esc(u.full_name)}\n🆔 <code>{u.id}</code>\n"
-                f"🔗 {esc(username_text(u.username))}",
-                parse_mode="HTML"
-            )
-            await context.bot.copy_message(
-                chat_id=ADMIN_USER_ID, from_chat_id=m.chat_id, message_id=m.message_id
-            )
-            await context.bot.send_message(
-                ADMIN_USER_ID, "مدیریت:",
+                f"🔗 {esc(username_text(u.username))}\n\nمدیریت:",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("✍️ پاسخ", callback_data=f"a:treply:{tid}")],
                     [InlineKeyboardButton("✅ بستن", callback_data=f"a:tclose:{tid}")],
-                ])
+                ]),
             )
             with db() as c:
                 c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (now(), tid))
@@ -285,6 +281,17 @@ async def admin_action(update, context, a) -> bool:
     aid = update.effective_user.id
     name = a["action"]
     payload = a["payload"] or ""
+
+    # The callback that staged this action already passed the capability gate,
+    # but a role revoked mid-flow must not finish a privileged write.
+    if not can_action(aid, name):
+        clear_action(aid)
+        audit(aid, "admin_deny", f"action:{name}")
+        await m.reply_text(
+            "⛔ برای این عملیات دسترسی ندارید.",
+            reply_markup=main_kb(aid),
+        )
+        return True
 
     if name == "user_icon_set":
         slot = payload.strip()
@@ -397,7 +404,7 @@ async def admin_action(update, context, a) -> bool:
                 "این مجموعه متحرک تشخیص داده نشد، ولی Premium است."
             )
 
-        await m.reply_text(msg, reply_markup=admin_kb())
+        await m.reply_text(msg, reply_markup=admin_kb(aid))
         return True
 
     if name == "deliver":
@@ -416,7 +423,7 @@ async def admin_action(update, context, a) -> bool:
             if o["plan_id"]:
                 await check_low_stock(context.bot, int(o["plan_id"]))
             clear_action(aid); audit(aid, "manual_deliver", f"{oid}:expires={o['expires_at']}")
-            await m.reply_text(f"🎉 سفارش #{oid} تحویل شد.", reply_markup=admin_kb())
+            await m.reply_text(f"🎉 سفارش #{oid} تحویل شد.", reply_markup=admin_kb(aid))
         else:
             await m.reply_text("❌ ارسال نشد؛ شاید کاربر ربات رو بلاک کرده.")
         return True
@@ -425,9 +432,9 @@ async def admin_action(update, context, a) -> bool:
         if not m.text: await m.reply_text("دلیل رو به صورت متن بفرست."); return True
         oid = to_int(payload)
         if oid is not None:
-            await reject(context, oid, m.text.strip()[:500])
+            await reject(context, oid, m.text.strip()[:500], actor=aid)
         clear_action(aid)
-        await m.reply_text("❌ سفارش رد شد.", reply_markup=admin_kb())
+        await m.reply_text("❌ سفارش رد شد.", reply_markup=admin_kb(aid))
         return True
 
     if name == "plan_add":
@@ -455,7 +462,7 @@ async def admin_action(update, context, a) -> bool:
             )
         clear_action(aid)
         audit(aid, "plan_add", f"{title}:{duration}d")
-        await m.reply_text("✅ پلن ساخته شد.", reply_markup=admin_kb())
+        await m.reply_text("✅ پلن ساخته شد.", reply_markup=admin_kb(aid))
         return True
 
     if name == "plan_bulk_inbounds":
@@ -547,7 +554,7 @@ async def admin_action(update, context, a) -> bool:
         with db() as c:
             c.execute(f"UPDATE plans SET {col}=?,updated_at=? WHERE id=?", (val, now(), pid))
         clear_action(aid); audit(aid, "plan_edit", f"{pid}:{field}")
-        await m.reply_text("✅ پلن ویرایش شد.", reply_markup=admin_kb()); return True
+        await m.reply_text("✅ پلن ویرایش شد.", reply_markup=admin_kb(aid)); return True
 
     if name == "test_stock_add":
         if not m.text:
@@ -579,7 +586,7 @@ async def admin_action(update, context, a) -> bool:
         clear_action(aid); audit(aid, "stock_add", f"{pid}:{n}")
         await m.reply_text(
             f"⚡ {n} کانفیگ اضافه شد. موجودی فعلی: {stock_count(pid)}",
-            reply_markup=admin_kb()
+            reply_markup=admin_kb(aid)
         ); return True
 
     if name == "coupon_add":
@@ -605,21 +612,21 @@ async def admin_action(update, context, a) -> bool:
         except sqlite3.IntegrityError:
             await m.reply_text("این کد قبلاً هست."); return True
         clear_action(aid); audit(aid, "coupon_add", code)
-        await m.reply_text("✅ کد ساخته شد.", reply_markup=admin_kb()); return True
+        await m.reply_text("✅ کد ساخته شد.", reply_markup=admin_kb(aid)); return True
 
     if name == "target_broadcast":
         segment = payload
         ids = segment_user_ids(segment)
         clear_action(aid)
         if not ids:
-            await m.reply_text("این سگمنت دیگر کاربری ندارد.", reply_markup=admin_kb())
+            await m.reply_text("این سگمنت دیگر کاربری ندارد.", reply_markup=admin_kb(aid))
             return True
         context.application.create_task(
-            broadcast_to_ids(update, context, ids, segment),
+            broadcast_to_ids(update, context, ids, segment, actor=aid),
             update=update,
             name=f"target-broadcast-{segment}",
         )
-        await m.reply_text("✅ ارسال در پس‌زمینه شروع شد؛ می‌تونی هم‌زمان از ربات استفاده کنی.", reply_markup=admin_kb())
+        await m.reply_text("✅ ارسال در پس‌زمینه شروع شد؛ می‌تونی هم‌زمان از ربات استفاده کنی.", reply_markup=admin_kb(aid))
         return True
 
     if name == "wallet_adjust":
@@ -681,7 +688,7 @@ async def admin_action(update, context, a) -> bool:
         clear_action(aid)
 
         if not results:
-            await m.reply_text("🔎 نتیجه‌ای پیدا نشد.", reply_markup=admin_kb())
+            await m.reply_text("🔎 نتیجه‌ای پیدا نشد.", reply_markup=admin_kb(aid))
             return True
 
         lines = [f"🔎 <b>نتیجه جستجو:</b> <code>{esc(term[:80])}</code>\n"]
@@ -930,7 +937,7 @@ async def admin_action(update, context, a) -> bool:
         set_setting(payload, raw[:1500])
         clear_action(aid)
         audit(aid, "setting", payload)
-        await m.reply_text("✅ تنظیم ذخیره شد.", reply_markup=admin_kb())
+        await m.reply_text("✅ تنظیم ذخیره شد.", reply_markup=admin_kb(aid))
         return True
 
     if name == "xui_new_client":
@@ -1032,7 +1039,7 @@ async def admin_action(update, context, a) -> bool:
         with db() as c:
             c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (now(), tid))
         clear_action(aid); audit(aid, "ticket_reply", str(tid))
-        await m.reply_text("✅ پاسخ ارسال شد.", reply_markup=admin_kb()); return True
+        await m.reply_text("✅ پاسخ ارسال شد.", reply_markup=admin_kb(aid)); return True
 
     if name == "broadcast":
         clear_action(aid)
@@ -1041,7 +1048,7 @@ async def admin_action(update, context, a) -> bool:
             update=update,
             name="admin-broadcast",
         )
-        await m.reply_text("✅ ارسال همگانی در پس‌زمینه شروع شد؛ پنل قفل نمی‌شود.", reply_markup=admin_kb())
+        await m.reply_text("✅ ارسال همگانی در پس‌زمینه شروع شد؛ پنل قفل نمی‌شود.", reply_markup=admin_kb(aid))
         return True
 
     return False
@@ -1084,6 +1091,5 @@ async def broadcast(update, context):
         except TelegramError:
             pass
 
-        audit(ADMIN_USER_ID, "broadcast", f"{ok}/{fail}")
-        await m.reply_text("🛡 پنل مدیریت", reply_markup=admin_kb())
-
+        audit(update.effective_user.id, "broadcast", f"{ok}/{fail}")
+        await m.reply_text("🛡 پنل مدیریت", reply_markup=admin_kb(aid))

@@ -7,6 +7,8 @@ from .config import *
 from .utils import *
 from .db import DATABASE_ERRORS
 from .storage import *
+from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_WALLETS
+from .notify import notify_admins, notify_admins_photo
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
@@ -97,9 +99,9 @@ async def check_low_stock(bot, pid: int):
         if alert:
             return
     try:
-        await bot.send_message(
-            ADMIN_USER_ID,
-            premium_html(
+        sent = await notify_admins(
+            bot, CAP_STOCK,
+            (
                 f"⚠️ <b>هشدار موجودی کم</b>\n\n"
                 f"📦 پلن: <b>{esc(p['title'])}</b>\n"
                 f"⚡ موجودی فعلی: <b>{level}</b>\n"
@@ -112,6 +114,8 @@ async def check_low_stock(bot, pid: int):
             ])
         )
     except TelegramError:
+        sent = 0
+    if not sent:
         log.warning("low-stock alert send failed plan=%s level=%s", pid, level)
         return
 
@@ -214,9 +218,9 @@ async def check_test_low_stock(bot):
 
     if level <= threshold and not alerted:
         try:
-            await bot.send_message(
-                ADMIN_USER_ID,
-                premium_html(
+            sent = await notify_admins(
+                bot, CAP_STOCK,
+                (
                     "🚨 <b>هشدار موجودی تست</b>\n\n"
                     f"🧪 موجودی کانفیگ تست: <b>{ltr(level)}</b>\n"
                     f"📌 حد هشدار: <b>{threshold}</b>"
@@ -226,9 +230,12 @@ async def check_test_low_stock(bot):
                     [InlineKeyboardButton("🧪 مدیریت تست", callback_data="a:teststock")]
                 ])
             )
-            set_setting("test_low_stock_alerted", "1")
         except TelegramError:
-            pass
+            sent = 0
+        # Only mark as alerted when the warning actually reached someone,
+        # otherwise the next cycle retries instead of staying silent.
+        if sent:
+            set_setting("test_low_stock_alerted", "1")
     elif level > threshold and alerted:
         set_setting("test_low_stock_alerted", "0")
 
@@ -434,9 +441,9 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
             log.exception("failed to record delivery attempt order=%s", oid)
         if attempts == 5:
             try:
-                await context.bot.send_message(
-                    ADMIN_USER_ID,
-                    premium_html(
+                await notify_admins(
+                    context, CAP_RECEIPTS,
+                    (
                         f"⚠️ <b>تحویل خودکار سفارش #{oid} متوقف شد</b>\n\n"
                         "پنج تلاش ارسال ناموفق بود. Credential همچنان به همین سفارش قفل است؛ "
                         "بعد از بررسی کاربر/تلگرام، از پنل ادمین Retry دستی بزن."
@@ -465,7 +472,7 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
 
     if not persisted:
         # The secret already reached Telegram, so never release/reuse the same stock.
-        audit(ADMIN_USER_ID, "delivery_persistence_critical", f"order={oid}")
+        audit(None, "delivery_persistence_critical", f"order={oid}")
         try:
             await context.bot.send_message(
                 ADMIN_USER_ID,
@@ -763,7 +770,7 @@ async def provision_xui_order(context, oid: int, actor: str = "system") -> bool:
 
     xui = XUIClient()
     if not xui.configured:
-        audit(ADMIN_USER_ID, "xui_not_configured", f"order={oid}")
+        audit(None, "xui_not_configured", f"order={oid}")
         try:
             await context.bot.send_message(
                 ADMIN_USER_ID,
@@ -786,7 +793,7 @@ async def provision_xui_order(context, oid: int, actor: str = "system") -> bool:
         if not delivered:
             return False
         audit(
-            ADMIN_USER_ID if actor == "admin" else int(o["user_id"]),
+            int(o["user_id"]) if actor != "admin" else None,
             "xui_auto_deliver",
             f"order={oid};root={service_root_id(oid)};client={email};actor={actor}",
         )
@@ -801,7 +808,7 @@ async def provision_xui_order(context, oid: int, actor: str = "system") -> bool:
                 "UPDATE xui_services SET last_error=?,updated_at=? WHERE order_id=?",
                 (str(exc)[:500], now(), root_id)
             )
-        audit(ADMIN_USER_ID, "xui_provision_failed", f"order={oid};error={str(exc)[:200]}")
+        audit(None, "xui_provision_failed", f"order={oid};error={str(exc)[:200]}")
         try:
             await context.bot.send_message(
                 ADMIN_USER_ID,
@@ -820,7 +827,7 @@ async def provision_xui_order(context, oid: int, actor: str = "system") -> bool:
         return False
     except Exception:
         log.exception("unexpected XUI provision failure order=%s", oid)
-        audit(ADMIN_USER_ID, "xui_provision_exception", f"order={oid}")
+        audit(None, "xui_provision_exception", f"order={oid}")
         return False
 
 
@@ -893,11 +900,11 @@ async def delete_xui_service(oid: int) -> bool:
             "UPDATE xui_services SET remote_status='deleted',last_sync_at=?,last_error='',updated_at=? WHERE order_id=?",
             (now(), now(), root_id)
         )
-    audit(ADMIN_USER_ID, "xui_client_delete", f"order={oid};root={root_id};client={svc['client_email']}")
+    audit(None, "xui_client_delete", f"order={oid};root={root_id};client={svc['client_email']}")
     return True
 
 
-async def bulk_apply_plan_inbounds(pid: int, inbound_ids: list[int]) -> dict:
+async def bulk_apply_plan_inbounds(pid: int, inbound_ids: list[int], actor: Optional[int] = None) -> dict:
     """Push one inbound set onto every live 3X-UI client of a plan.
 
     The plan default is updated too, so later purchases inherit the same set.
@@ -940,7 +947,7 @@ async def bulk_apply_plan_inbounds(pid: int, inbound_ids: list[int]) -> dict:
 
     set_plan_inbound_ids(int(pid), ids)
     audit(
-        ADMIN_USER_ID,
+        actor,
         "plan_bulk_inbounds",
         f"plan={pid};ids={','.join(str(x) for x in ids)};ok={ok};failed={failed}",
     )
@@ -983,24 +990,21 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
                 delivered = await send_config(context, int(o["user_id"]), oid, o["plan_title"], cfg)
             if delivered:
                 commit_stock_for_order(oid)
-                audit(ADMIN_USER_ID if actor == "admin" else int(o["user_id"]), "auto_deliver", f"order={oid};actor={actor}")
+                audit(int(o["user_id"]) if actor != "admin" else None, "auto_deliver", f"order={oid};actor={actor}")
                 await notify_referral_qualified(context, int(o["user_id"]), oid)
                 await check_low_stock(context.bot, int(o["plan_id"]))
                 return True
             release_stock_for_order(oid)
             return False
 
-    try:
-        await context.bot.send_message(
-            ADMIN_USER_ID,
-            f"📤 سفارش #{oid} پرداخت شده ولی نیاز به تحویل دستی دارد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📤 ارسال کانفیگ", callback_data=f"a:deliver:{oid}")],
-                [InlineKeyboardButton("🧾 سفارش", callback_data=f"a:order:{oid}")],
-            ])
-        )
-    except TelegramError:
-        pass
+    await notify_admins(
+        context, CAP_RECEIPTS,
+        f"📤 سفارش #{oid} پرداخت شده ولی نیاز به تحویل دستی دارد.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 ارسال کانفیگ", callback_data=f"a:deliver:{oid}")],
+            [InlineKeyboardButton("🧾 سفارش", callback_data=f"a:order:{oid}")],
+        ]),
+    )
     return False
 
 async def send_wallet_topup_admin(context, tid: int):
@@ -1013,8 +1017,8 @@ async def send_wallet_topup_admin(context, tid: int):
         f"💰 مبلغ شارژ: <b>{money(t['amount'])}</b>"
     )
     try:
-        await context.bot.send_photo(
-            ADMIN_USER_ID, t["receipt_file_id"], caption=premium_html(caption), parse_mode="HTML",
+        await notify_admins_photo(
+            context, CAP_WALLETS, t["receipt_file_id"], caption,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("✅ تأیید شارژ", callback_data=f"a:wapprove:{tid}", style="success"),
                 InlineKeyboardButton("❌ رد", callback_data=f"a:wreject:{tid}", style="danger"),
@@ -1035,14 +1039,13 @@ async def send_receipt_admin(context, oid: int):
         [InlineKeyboardButton("🔎 جزئیات", callback_data=f"a:order:{oid}")],
     ])
     try:
-        await context.bot.send_photo(
-            ADMIN_USER_ID, o["receipt_file_id"],
-            caption=premium_html(admin_order_text(o)), parse_mode="HTML", reply_markup=kb
+        await notify_admins_photo(
+            context, CAP_RECEIPTS, o["receipt_file_id"], admin_order_text(o), reply_markup=kb
         )
     except TelegramError:
         log.exception("send receipt admin failed")
 
-async def backup_db(context):
+async def backup_db(context, actor: Optional[int] = None):
     tmp_path = None
     try:
         if is_postgres():
@@ -1067,7 +1070,7 @@ async def backup_db(context):
                 caption="💾 بکاپ دیتابیس",
                 protect_content=PROTECT_CONTENT,
             )
-        audit(ADMIN_USER_ID, "backup")
+        audit(actor, "backup")
     except Exception:
         log.exception("backup failed")
         await context.bot.send_message(ADMIN_USER_ID, "❌ بکاپ ناموفق بود.")

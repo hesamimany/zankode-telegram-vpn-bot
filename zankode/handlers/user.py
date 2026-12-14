@@ -4,6 +4,8 @@
 from ..config import *
 from ..utils import *
 from ..storage import *
+from ..roles import CAP_PANEL
+from ..notify import notify_admins
 from ..ui import *
 from ..services import *
 from ..forcejoin import (
@@ -219,9 +221,9 @@ async def user_callback(q, context, data: str):
 
             if created:
                 try:
-                    await context.bot.send_message(
-                        ADMIN_USER_ID,
-                        premium_html(
+                    await notify_admins(
+                        context, CAP_PANEL,
+                        (
                             "🚨 <b>درخواست تست نیازمند تأیید</b>\n\n"
                             f"👤 کاربر: <b>{esc(urow['full_name'] if urow else uid)}</b>\n"
                             f"🆔 <code>{uid}</code>\n"
@@ -229,7 +231,6 @@ async def user_callback(q, context, data: str):
                             f"⚠️ دلیل بررسی: {esc(risk_reason)}\n\n"
                             "هیچ کانفیگ تستی هنوز مصرف نشده است."
                         ),
-                        parse_mode="HTML",
                         reply_markup=InlineKeyboardMarkup([
                             [
                                 InlineKeyboardButton("✅ تأیید تست", callback_data=f"a:testapprove:{uid}", style="success"),
