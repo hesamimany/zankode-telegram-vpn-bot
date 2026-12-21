@@ -22,6 +22,19 @@ from .admin_views import *
 from .admin_views import _config_preview, _broadcast_lock
 from .admin import reject
 
+def _ticket_payload(m) -> tuple[str, str, str]:
+    """(kind, body, file_id) for a message that belongs to a ticket."""
+    if getattr(m, "photo", None):
+        return "photo", (m.caption or "").strip(), m.photo[-1].file_id
+    return "text", (m.text or "").strip(), ""
+
+def _ticket_media(m) -> bool:
+    return bool(
+        getattr(m, "photo", None) or getattr(m, "document", None)
+        or getattr(m, "video", None) or getattr(m, "audio", None)
+        or getattr(m, "voice", None) or getattr(m, "animation", None)
+    )
+
 async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     upsert_user(u)
@@ -295,26 +308,56 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if a and a["action"] == "support":
         tid = to_int(a["payload"] or "")
         t = get_ticket(tid) if tid is not None else None
-        if not t or t["status"] != "open":
-            clear_action(u.id); return
-        try:
-            await notify_admins_copy(
-                context, CAP_TICKETS,
-                m.chat_id, m.message_id,
-                f"🎫 <b>پیام تیکت #{tid}</b>\n"
-                f"👤 {esc(u.full_name)}\n🆔 <code>{u.id}</code>\n"
-                f"🔗 {esc(username_text(u.username))}\n\nمدیریت:",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("✍️ پاسخ", callback_data=f"a:treply:{tid}")],
-                    [InlineKeyboardButton("✅ بستن", callback_data=f"a:tclose:{tid}")],
-                ]),
-            )
-            with db() as c:
-                c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (now(), tid))
+        if not t or t["status"] != "open" or int(t["user_id"]) != u.id:
             clear_action(u.id)
-            await m.reply_text(f"✅ پیام تیکت #{tid} ارسال شد.", reply_markup=main_kb(u.id))
-        except TelegramError:
-            await m.reply_text("❌ ارسال پیام پشتیبانی ناموفق بود.")
+            await m.reply_text(
+                "این تیکت باز نیست؛ از «پشتیبانی» دوباره شروع کن.",
+                reply_markup=main_kb(u.id),
+            )
+            return
+        kind, body, file_id = _ticket_payload(m)
+        if not body and not file_id:
+            await m.reply_text("فقط متن یا عکس قابل ارسال است.")
+            return
+        ticket_id = int(t["id"])
+        _, raised = add_ticket_message(
+            ticket_id, sender_id=u.id, direction="in", kind=kind,
+            body=body, file_id=file_id, tg_message_id=m.message_id,
+        )
+        flag = "⚡ <b>فوری</b> • " if raised else ""
+        sent = await notify_admins_copy(
+            context, CAP_TICKETS,
+            m.chat_id, m.message_id,
+            f"🎫 <b>پیام تیکت #{ticket_id}</b>\n"
+            f"{flag}🏷 {ticket_category_text(t)} • ⚡ {ticket_priority_text(t)}\n"
+            f"👤 {esc(u.full_name)}\n🆔 <code>{u.id}</code>\n"
+            f"🔗 {esc(username_text(u.username))}\n\nمدیریت:",
+            reply_markup=ticket_admin_notify_kb(ticket_id),
+        )
+        # The action stays staged on purpose: the next message belongs to the
+        # same conversation, which is what makes this a thread and not a
+        # one-shot forward the user has to re-enter the menu tree for.
+        await m.reply_text(
+            f"✅ پیام تیکت #{ticket_id} ثبت شد."
+            if sent
+            else "⚠️ پیام ثبت شد اما به پشتیبان نرسید؛ دوباره بفرست.",
+            reply_markup=ticket_ack_kb(ticket_id),
+        )
+        return
+
+    if a and a["action"] == "ticket_comment":
+        tid = to_int(a["payload"] or "")
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != u.id:
+            clear_action(u.id)
+            return
+        if not m.text:
+            await m.reply_text("نظرت را به صورت متن بنویس.")
+            return
+        rate_ticket(int(t["id"]), int(t["rating"] or 5), m.text.strip()[:500])
+        clear_action(u.id)
+        audit(u.id, "ticket_comment", str(t["id"]))
+        await m.reply_text("✅ نظر شما ثبت شد. ممنون 🙏", reply_markup=main_kb(u.id))
         return
 
     if a and a["action"] in {"receipt", "wallet_receipt"}:
@@ -328,6 +371,11 @@ async def admin_action(update, context, a) -> bool:
     aid = update.effective_user.id
     name = a["action"]
     payload = a["payload"] or ""
+
+    # "support" is the user-side ticket session; an admin can enter it too, and
+    # it must fall through to the user flow instead of being denied here.
+    if name == "support":
+        return False
 
     # The callback that staged this action already passed the capability gate,
     # but a role revoked mid-flow must not finish a privileged write.
@@ -1204,18 +1252,68 @@ async def admin_action(update, context, a) -> bool:
         t = get_ticket(tid) if tid is not None else None
         if not t or t["status"] != "open":
             clear_action(aid); await m.reply_text("تیکت بسته است."); return True
-        try:
-            await context.bot.send_message(t["user_id"], f"💬 <b>پاسخ پشتیبانی • تیکت #{tid}</b>", parse_mode="HTML")
-            await context.bot.copy_message(
-                chat_id=t["user_id"], from_chat_id=m.chat_id, message_id=m.message_id
-            )
-            await context.bot.send_message(t["user_id"], "برای پیام جدید دوباره وارد پشتیبانی شو.", reply_markup=main_kb(t["user_id"]))
-        except TelegramError:
-            await m.reply_text("❌ ارسال پاسخ ناموفق بود."); return True
-        with db() as c:
-            c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (now(), tid))
-        clear_action(aid); audit(aid, "ticket_reply", str(tid))
+        kind, body, file_id = _ticket_payload(m)
+        media = _ticket_media(m)
+        if not body and not media:
+            await m.reply_text("متن یا فایل پاسخ را بفرست.")
+            return True
+        ok = await send_ticket_reply(
+            context, int(t["id"]), actor=aid,
+            text=body if not media else (m.caption or ""),
+            kind="photo" if getattr(m, "photo", None) else ("file" if media else "text"),
+            file_id=file_id,
+            copy_from=(m.chat_id, m.message_id) if media else None,
+        )
+        if not ok:
+            await m.reply_text("❌ ارسال پاسخ ناموفق بود؛ دوباره تلاش کن.")
+            return True
+        clear_action(aid); audit(aid, "ticket_reply", str(t["id"]))
         await m.reply_text("✅ پاسخ ارسال شد.", reply_markup=admin_kb(aid)); return True
+
+    if name == "ticket_note":
+        tid = to_int(payload)
+        t = get_ticket(tid) if tid is not None else None
+        if not t:
+            clear_action(aid); await m.reply_text("تیکت پیدا نشد."); return True
+        body = (m.text or m.caption or "").strip()
+        if not body:
+            await m.reply_text("یادداشت را به صورت متن بنویس.")
+            return True
+        add_ticket_message(
+            int(t["id"]), sender_id=aid, direction="note", kind="text",
+            body=body[:800], tg_message_id=m.message_id,
+        )
+        clear_action(aid); audit(aid, "ticket_note", str(t["id"]))
+        await m.reply_text(
+            "✅ یادداشت داخلی ثبت شد؛ کاربر آن را نمی‌بیند.",
+            reply_markup=admin_kb(aid),
+        )
+        return True
+
+    if name == "ticket_search":
+        term = (m.text or "").strip()
+        clear_action(aid)
+        if not term:
+            await m.reply_text("عبارت جستجو خالی بود.", reply_markup=admin_kb(aid))
+            return True
+        rows = search_tickets(term)
+        if not rows:
+            await m.reply_text(
+                f"🔍 تیکتی برای «{esc(term)}» پیدا نشد.",
+                parse_mode="HTML", reply_markup=admin_kb(aid),
+            )
+            return True
+        kb_rows = [
+            [InlineKeyboardButton(ticket_list_label(r), callback_data=f"a:ticket:{r['id']}")]
+            for r in rows[:PAGE_SIZE]
+        ]
+        kb_rows.append([InlineKeyboardButton("🎫 همه تیکت‌ها", callback_data="a:tickets:0")])
+        await m.reply_text(
+            f"🔍 <b>نتیجه جستجوی تیکت</b>\n«{esc(term)}» • {len(rows[:PAGE_SIZE])} مورد",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(kb_rows),
+        )
+        return True
 
     if name == "broadcast":
         clear_action(aid)
