@@ -9,6 +9,7 @@ from ..roles import CAP_TICKETS, can_action
 from ..notify import notify_admins_copy
 from ..ui import *
 from ..ui import _user_icon_setting_key
+from .. import wheel as wheelmod
 from ..payments import crypto as crypto_pay
 from ..payments.cards import (
     add_card, bank_for, get_card, parse_card_input, update_card,
@@ -259,6 +260,29 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             audit(u.id, "coupon_use", str(oid))
         else:
             await m.reply_text(f"❌ {msg}\nکد دیگری بفرست یا از دکمه انصراف استفاده کن.")
+        return
+
+    if a and a["action"] == "bonus_code":
+        if not m.text:
+            await m.reply_text("🎁 کد هدیه را به صورت متن بفرست.")
+            return
+        ok, msg = redeem_bonus_code(u.id, m.text)
+        if ok:
+            clear_action(u.id)
+            audit(u.id, "bonus_code", m.text.strip()[:30])
+            await m.reply_text(
+                f"✅ {esc(msg)}\n\n💰 موجودی جدید: <b>{money(wallet_balance(u.id))}</b>",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([
+                    [user_button("🛍️ خرید سرویس", callback_data="u:plans", style="primary")],
+                    [user_menu_button("wallet", "کیف پول", callback_data="u:wallet", style="primary")],
+                ]),
+            )
+        else:
+            await m.reply_text(
+                f"❌ {esc(msg)}\nکد دیگری بفرست یا از دکمه بازگشت استفاده کن.",
+                parse_mode="HTML",
+            )
         return
 
     if a and a["action"] == "payer_card":
@@ -687,27 +711,186 @@ async def admin_action(update, context, a) -> bool:
     if name == "coupon_add":
         if not m.text: return True
         p = [x.strip() for x in m.text.split("|")]
-        if len(p) != 4:
-            await m.reply_text("فرمت: CODE | percent/fixed | value | max_uses"); return True
-        code, kind, val_s, max_s = p
-        code = code.upper().replace(" ","")[:30]
+        if len(p) < 4 or len(p) > 7:
+            await m.reply_text(
+                "فرمت: <code>CODE | percent/fixed/wallet | value | max_uses</code>\n"
+                "اختیاری: <code>| days | min_amount | max_discount</code>",
+                parse_mode="HTML",
+            )
+            return True
+        p += [""] * (7 - len(p))
+        code, kind, val_s, max_s, days_s, min_s, cap_s = p[:7]
+        kind = kind.lower()
         val, maxu = to_int(val_s), to_int(max_s)
-        if not re.fullmatch(r"[A-Z0-9_-]{2,30}", code):
-            await m.reply_text("کد نامعتبر."); return True
-        if kind not in {"percent","fixed"} or val is None or val <= 0 or maxu is None or maxu < 0:
+        days = to_int(days_s) if days_s else 0
+        min_amount = to_int(min_s) if min_s else 0
+        max_discount = to_int(cap_s) if cap_s else 0
+        if val is None or maxu is None or days is None or min_amount is None or max_discount is None:
             await m.reply_text("مقادیر نامعتبر."); return True
-        if kind == "percent" and val > 100:
-            await m.reply_text("درصد حداکثر 100."); return True
-        try:
-            with db() as c:
-                c.execute(
-                    "INSERT INTO coupons(code,kind,value,max_uses,created_at) VALUES(?,?,?,?,?)",
-                    (code, kind, val, maxu, now())
-                )
-        except sqlite3.IntegrityError:
-            await m.reply_text("این کد قبلاً هست."); return True
-        clear_action(aid); audit(aid, "coupon_add", code)
+        ok, result = create_coupon(
+            code, kind, val, maxu,
+            expires_at=coupon_expiry_from_days(days),
+            min_amount=min_amount,
+            max_discount=max_discount,
+        )
+        if not ok:
+            await m.reply_text(f"❌ {result}"); return True
+        clear_action(aid); audit(aid, "coupon_add", result)
         await m.reply_text("✅ کد ساخته شد.", reply_markup=admin_kb(aid)); return True
+
+    if name == "coupon_step":
+        if not m.text:
+            return True
+        parts = (payload or "").split("|")
+        parts += [""] * (6 - len(parts))
+        kind, field, code, val_s, max_s, days_s = parts[:6]
+
+        if field == "code":
+            new_code = m.text.strip().upper().replace(" ", "")
+            if not re.fullmatch(r"[A-Z0-9_-]{2,30}", new_code):
+                await m.reply_text("کد باید ۲ تا ۳۰ کاراکتر انگلیسی/عدد باشد؛ دوباره بفرست:")
+                return True
+            set_action(aid, "coupon_step", f"{kind}|value|{new_code}|||")
+            if kind == "wallet":
+                prompt = (
+                    f"💰 مبلغ شارژ کیف پول را به تومان بفرست.\n"
+                    f"بازه مجاز: <b>{money(WALLET_CODE_MIN)}</b> تا <b>{money(WALLET_CODE_MAX)}</b>"
+                )
+            elif kind == "percent":
+                prompt = "📉 درصد تخفیف را بفرست (۱ تا ۱۰۰)."
+            else:
+                prompt = "💵 مبلغ ثابت تخفیف را به تومان بفرست."
+            await m.reply_text(prompt, parse_mode="HTML")
+            return True
+
+        if field == "value":
+            value = to_int(m.text)
+            if value is None or value <= 0:
+                await m.reply_text("فقط عدد مثبت بفرست:")
+                return True
+            set_action(aid, "coupon_step", f"{kind}|max|{code}|{value}||")
+            extra = (
+                "برای کد هدیه نقدی اجباری است (حداقل ۱)."
+                if kind == "wallet" else "۰ یعنی نامحدود."
+            )
+            await m.reply_text(f"👥 سقف استفاده را بفرست؛ {extra}")
+            return True
+
+        if field == "max":
+            max_uses = to_int(m.text)
+            if max_uses is None or max_uses < 0:
+                await m.reply_text("عدد صفر یا مثبت بفرست:")
+                return True
+            if kind == "wallet" and max_uses <= 0:
+                await m.reply_text("کد هدیه نقدی نمی‌تواند نامحدود باشد؛ حداقل ۱ بفرست.")
+                return True
+            set_action(aid, "coupon_step", f"{kind}|days|{code}|{val_s}|{max_uses}|")
+            await m.reply_text("🗓 مدت اعتبار به روز را بفرست؛ ۰ یعنی بدون انقضا.")
+            return True
+
+        if field == "days":
+            days = to_int(m.text)
+            if days is None or days < 0 or days > 3650:
+                await m.reply_text("عدد بین ۰ تا ۳۶۵۰ بفرست:")
+                return True
+            value = to_int(val_s) or 0
+            max_uses = to_int(max_s) or 0
+            ok, result = create_coupon(
+                code, kind, value, max_uses,
+                expires_at=coupon_expiry_from_days(days),
+            )
+            if not ok:
+                await m.reply_text(f"❌ {result}\nدوباره از «➕ ساخت کد» شروع کن.")
+                clear_action(aid)
+                return True
+            clear_action(aid)
+            audit(aid, "coupon_add", f"{kind}:{result}")
+            await m.reply_text(
+                f"✅ کد <b>{esc(result)}</b> ساخته شد.\n"
+                f"نوع: {COUPON_KIND_LABELS.get(kind, kind)}",
+                parse_mode="HTML",
+                reply_markup=admin_kb(aid),
+            )
+            return True
+        clear_action(aid)
+        return True
+
+    # ---------------------------- Wheel of fortune ----------------------------
+    if name == "wheel_cost":
+        if not m.text: return True
+        value = to_int(m.text)
+        if value is None or value < 0 or value > 1_000_000:
+            await m.reply_text("عدد بین ۰ تا ۱,۰۰۰,۰۰۰ بفرست.")
+            return True
+        set_setting("wheel_cost", str(value))
+        clear_action(aid); audit(aid, "wheel_cost", str(value))
+        await m.reply_text(
+            "✅ هزینه چرخش ذخیره شد.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")]
+            ]),
+        )
+        return True
+
+    if name == "wheel_cooldown":
+        if not m.text: return True
+        value = to_int(m.text)
+        if value is None or value < 0 or value > 720:
+            await m.reply_text("عدد بین ۰ تا ۷۲۰ ساعت بفرست.")
+            return True
+        set_setting("wheel_cooldown_hours", str(value))
+        clear_action(aid); audit(aid, "wheel_cooldown", str(value))
+        await m.reply_text(
+            "✅ فاصله چرخش‌ها ذخیره شد.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")]
+            ]),
+        )
+        return True
+
+    if name == "wheel_prize_add":
+        if not m.text: return True
+        parts = [x.strip() for x in m.text.split("|")]
+        if len(parts) != 4:
+            await m.reply_text(
+                "فرمت: <code>برچسب | wallet/coupon/none | مقدار | وزن</code>",
+                parse_mode="HTML",
+            )
+            return True
+        label, kind, value_s, weight_s = parts
+        kind = kind.lower()
+        value, weight = to_int(value_s), to_int(weight_s)
+        if value is None or weight is None or kind not in wheelmod.PRIZE_KINDS:
+            await m.reply_text("نوع، مقدار یا وزن نامعتبر است.")
+            return True
+
+        current = wheel_settings()["prizes"]
+        if len(current) >= wheelmod.MAX_SECTORS:
+            await m.reply_text(
+                f"حداکثر {wheelmod.MAX_SECTORS} سکتور مجاز است؛ اول یکی را حذف کن."
+            )
+            return True
+
+        candidate = current + [{
+            "label": label, "kind": kind, "value": value, "weight": weight,
+        }]
+        stored = wheel_set_prizes(candidate)
+        if len(stored) != len(candidate):
+            await m.reply_text(
+                "❌ این سکتور پذیرفته نشد.\n"
+                "«wallet» مقدار مثبت تا ۵٬۰۰۰٬۰۰۰ • «coupon» درصد ۱ تا ۱۰۰ • وزن باید مثبت باشد."
+            )
+            return True
+
+        clear_action(aid); audit(aid, "wheel_prize_add", label[:40])
+        await m.reply_text(
+            f"✅ سکتور اضافه شد. ({len(stored)} سکتور)",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✏️ سکتورها", callback_data="a:wprizes")],
+                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")],
+            ]),
+        )
+        return True
 
     if name == "target_broadcast":
         segment = payload

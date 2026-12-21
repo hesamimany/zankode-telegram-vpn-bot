@@ -8,3 +8,6 @@ psycopg[binary]>=3.1
 # It pins the interpreter floor at 3.11 (`datetime.UTC`); the image runs 3.12.
 # [postgres] pulls psycopg, so the ledger lives in the same Postgres as the bot.
 payments-core[postgres]>=0.1.0,<0.2
+# Wheel-of-fortune image/animation. Optional at runtime: zankode/wheel.py
+# degrades to a text result when Pillow is missing, so a slim image still works.
+pillow>=10.1

@@ -16,6 +16,7 @@ from ..testaccounts import (
     issue_test, test_is_xui, test_result_text, test_summary,
 )
 from ..xui import XUIClient
+from .. import wheel as wheelmod
 from ..payments import crypto as crypto_pay
 import asyncio
 
@@ -58,6 +59,34 @@ async def show_payment_step(q, uid: int, oid: int, *, prefix: str = "") -> None:
     clear_action(uid)
     await edit(q, lead + payment_text(o), payment_kb(oid))
 
+async def render_wheel(q, uid: int) -> None:
+    """The wheel screen: prize table, price, and a spin button honouring cooldown."""
+    cfg = wheel_settings()
+    if not cfg["enabled"]:
+        await edit(q, "🎡 گردونه شانس فعلاً غیرفعال است.", main_kb(uid))
+        return
+
+    wait = wheel_cooldown_remaining(uid, cfg["cooldown_hours"])
+    cost_text = "رایگان" if not cfg["cost"] else money(cfg["cost"])
+    lines = [
+        "🎡 <b>گردونه شانس</b>",
+        "",
+        wheelmod.sector_table(cfg["prizes"]),
+        "",
+        f"💵 هر چرخش: <b>{cost_text}</b>",
+    ]
+    if cfg["cooldown_hours"]:
+        lines.append(f"⏱ هر {cfg['cooldown_hours']} ساعت یک بار")
+    if wait:
+        lines.append(f"⏳ چرخش بعدی: <b>{human_wait(wait)}</b> دیگر")
+
+    rows = []
+    if not wait:
+        rows.append([user_button("🎡 بچرخان", callback_data="u:wspin", style="success")])
+    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="primary")])
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
 
@@ -67,7 +96,7 @@ async def user_callback(q, context, data: str):
         if await is_member(context.bot, uid, use_cache=False):
             await edit(
                 q,
-                f"✅ عضویت تأیید شد.\n\n🌐 <b>{esc(setting('shop_name'))}</b>\n\nیکی از گزینه‌ها رو انتخاب کن:",
+                f"✅ عضویت تأیید شد.\n\n{home_text(uid)}",
                 main_kb(uid),
             )
         else:
@@ -77,7 +106,7 @@ async def user_callback(q, context, data: str):
 
     if data == "u:home":
         clear_action(uid)
-        await edit(q, f"🌐 <b>{esc(setting('shop_name'))}</b>\n\nیکی از گزینه‌ها رو انتخاب کن:", main_kb(uid))
+        await edit(q, home_text(uid), main_kb(uid))
         return
 
     if data == "u:cancel":
@@ -105,8 +134,79 @@ async def user_callback(q, context, data: str):
             "\n".join(lines),
             InlineKeyboardMarkup([
                 [user_button("➕ شارژ حساب", callback_data="u:wtopupmenu", style="success")],
+                [user_button("🎁 ثبت کد هدیه", callback_data="u:bonus", style="success")],
                 [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")],
             ])
+        )
+        return
+
+    if data == "u:wheel":
+        await render_wheel(q, uid)
+        return
+
+    if data == "u:wspin":
+        await answer(q)
+        ok, msg, result = spin_wheel(uid)
+        if not ok:
+            await answer(q, msg, True)
+            await render_wheel(q, uid)
+            return
+
+        prize = result["prize"]
+        caption = (
+            "🎡 <b>گردونه چرخید!</b>\n\n"
+            f"🎯 {esc(wheelmod.prize_description(prize))}"
+        )
+        if result.get("coupon_code"):
+            caption += (
+                f"\n\n🎟 کد اختصاصی شما: <code>{esc(result['coupon_code'])}</code>"
+                "\nیک‌بار مصرف • تا ۷ روز"
+            )
+        caption += f"\n\n💰 موجودی: <b>{money(result['balance'])}</b>"
+        caption = premium_html(caption)
+        kb = InlineKeyboardMarkup([
+            [user_button("🛍️ خرید سرویس", callback_data="u:plans", style="primary")],
+            [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="primary")],
+        ])
+
+        chat_id = getattr(getattr(q, "message", None), "chat_id", None)
+        delivered = False
+        if chat_id is not None:
+            animation = wheelmod.wheel_animation(result["prizes"], result["sector"])
+            image = None if animation is not None else wheelmod.wheel_image(
+                result["prizes"], result["sector"]
+            )
+            try:
+                if animation is not None:
+                    await context.bot.send_animation(
+                        chat_id=chat_id, animation=animation,
+                        caption=caption, parse_mode="HTML", reply_markup=kb,
+                    )
+                    delivered = True
+                elif image is not None:
+                    await context.bot.send_photo(
+                        chat_id=chat_id, photo=image,
+                        caption=caption, parse_mode="HTML", reply_markup=kb,
+                    )
+                    delivered = True
+            except TelegramError:
+                # Media is decoration; the prize must never be lost to it.
+                delivered = False
+        if not delivered:
+            await q.message.reply_text(caption, parse_mode="HTML", reply_markup=kb)
+
+        await render_wheel(q, uid)
+        return
+
+    if data == "u:bonus":
+        set_action(uid, "bonus_code")
+        await edit(
+            q,
+            "🎁 <b>ثبت کد هدیه</b>\n\n"
+            "کد هدیه را در یک پیام بفرست تا مبلغش مستقیم به کیف پول اضافه شود.",
+            InlineKeyboardMarkup([
+                [user_button("↩️ بازگشت به کیف پول", callback_data="u:wallet", style="primary")],
+            ]),
         )
         return
 

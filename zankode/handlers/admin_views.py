@@ -13,6 +13,7 @@ from ..ui import _user_icon_preview
 from ..payments import crypto as crypto_pay
 from ..payments.cards import format_card, get_card, list_cards
 from ..payments.cards import summary_line as card_summary_line
+from .. import wheel as wheelmod
 
 async def render_user_icon_settings(q):
     rows = []
@@ -784,21 +785,106 @@ async def render_buyer_orders(q, uid: int, page: int):
         InlineKeyboardMarkup(rows)
     )
 
-async def render_coupons(q):
-    with db() as c:
-        cps = c.execute("SELECT * FROM coupons ORDER BY id DESC LIMIT 30").fetchall()
+async def render_coupons(q, page: int = 0):
+    """Coupon list: what each code is, what is left, and whether it still lives."""
+    per_page = 10
+    page = max(0, int(page or 0))
+    cps = coupons_overview(limit=per_page + 1, offset=page * per_page)
+    has_next = len(cps) > per_page
+    cps = cps[:per_page]
+
     rows = []
     for cp in cps:
-        val = f"{cp['value']}%" if cp["kind"] == "percent" else money(cp["value"])
+        limits = coupon_limits(cp)
+        remaining = coupon_remaining(cp)
+        dead = coupon_expired(cp) or not int(cp["is_active"]) or remaining == 0
+        mark = "⛔" if dead else "✅"
+        left = "∞" if remaining is None else str(remaining)
         rows.append([InlineKeyboardButton(
-            f"{'✅' if cp['is_active'] else '⛔'} {cp['code']} • {val}",
+            f"{mark} {cp['code']} • {coupon_value_label(cp)} • مانده {left}",
             callback_data=f"a:coupon:{cp['id']}"
         )])
-    rows += [
-        [InlineKeyboardButton("➕ ساخت کد", callback_data="a:cadd")],
-        [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
+
+    nav = [InlineKeyboardButton("➕ ساخت کد", callback_data="a:cadd")]
+    pager = []
+    if page > 0:
+        pager.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"a:coupons:{page - 1}"))
+    if has_next:
+        pager.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"a:coupons:{page + 1}"))
+    if pager:
+        rows.append(pager)
+    rows.append(nav)
+    rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
+
+    kinds = {key: 0 for key in COUPON_KINDS}
+    for cp in cps:
+        kinds[str(cp["kind"])] = kinds.get(str(cp["kind"]), 0) + 1
+    summary = " • ".join(
+        f"{COUPON_KIND_LABELS[key]}: {count}" for key, count in kinds.items() if count
+    ) or "هنوز کدی ساخته نشده"
+
+    await edit(
+        q,
+        f"🎟 <b>کدهای تخفیف و هدیه</b>\n\n{summary}\nصفحه {page + 1}",
+        InlineKeyboardMarkup(rows),
+    )
+
+async def render_wheel_admin(q):
+    """Owner view: switch, price, cadence, sectors, and what the wheel has paid."""
+    cfg = wheel_settings()
+    stats = wheel_stats()
+    prizes = cfg["prizes"]
+    cost_text = "رایگان" if not cfg["cost"] else money(cfg["cost"])
+
+    await edit(
+        q,
+        "🎡 <b>گردونه شانس</b>\n\n"
+        f"وضعیت: {'روشن ✅' if cfg['enabled'] else 'خاموش ⛔'}\n"
+        f"💵 هزینه هر چرخش: <b>{cost_text}</b>\n"
+        f"⏱ فاصله چرخش‌ها: <b>{cfg['cooldown_hours']} ساعت</b>\n\n"
+        f"<b>سکتورها ({len(prizes)}):</b>\n{wheelmod.sector_table(prizes)}\n\n"
+        f"📊 {stats['spins']} چرخش • {stats['players']} کاربر\n"
+        f"💰 پرداختی: <b>{money(stats['paid'])}</b>\n"
+        f"🧾 دریافتی از چرخش‌ها: <b>{money(stats['charged'])}</b>",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "⛔ خاموش کن" if cfg["enabled"] else "✅ روشن کن",
+                callback_data="a:wtoggle",
+            )],
+            [
+                InlineKeyboardButton("💵 هزینه چرخش", callback_data="a:wset:cost"),
+                InlineKeyboardButton("⏱ فاصله چرخش", callback_data="a:wset:cooldown"),
+            ],
+            [InlineKeyboardButton("✏️ ویرایش سکتورها", callback_data="a:wprizes")],
+            [
+                InlineKeyboardButton("➕ افزودن سکتور", callback_data="a:wprizeadd"),
+                InlineKeyboardButton("♻️ سکتورهای پیش‌فرض", callback_data="a:wreset"),
+            ],
+            [InlineKeyboardButton("🔙 ابزارهای بیشتر", callback_data="a:more")],
+        ]),
+    )
+
+
+async def render_wheel_prizes(q):
+    """Sector editor: one delete button per sector, plus the add/reset path."""
+    prizes = wheel_settings()["prizes"]
+    rows = [
+        [InlineKeyboardButton(
+            f"🗑 {index}. {prize['label']} • وزن {int(prize['weight'])}",
+            callback_data=f"a:wprizedel:{index - 1}",
+        )]
+        for index, prize in enumerate(prizes, start=1)
     ]
-    await edit(q, "🎟 <b>کدهای تخفیف</b>", InlineKeyboardMarkup(rows))
+    rows.append([InlineKeyboardButton("➕ افزودن سکتور", callback_data="a:wprizeadd")])
+    rows.append([InlineKeyboardButton("🔙 گردونه", callback_data="a:wheel")])
+    await edit(
+        q,
+        "✏️ <b>سکتورهای گردونه</b>\n\n"
+        f"{wheelmod.sector_table(prizes)}\n\n"
+        "برای حذف، روی همان سکتور بزن. حداقل ۲ سکتور باید بماند.",
+        InlineKeyboardMarkup(rows),
+    )
+
 
 async def render_user(q, uid: int):
     u = get_user(uid)

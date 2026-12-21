@@ -56,6 +56,12 @@ DEFAULTS = {
     "maintenance": "0",
     "premium_emoji_pool": "",
     "low_stock_threshold": "3",
+    # Wheel of fortune (see zankode/wheel.py). Disabled by default: crediting a
+    # wallet at random must be switched on deliberately by the owner.
+    "wheel_enabled": "0",
+    "wheel_cost": "0",
+    "wheel_cooldown_hours": "24",
+    "wheel_prizes": "",
     "last_daily_report": "",
     "last_monthly_report": "",
     "unpaid_order_expiry_hours": "24",
@@ -124,6 +130,7 @@ USER_MENU_ICON_SLOTS = {
     "support": ("پشتیبانی", "🆘", CUSTOM_EMOJI_SUPPORT_ID),
     "referral": ("دعوت دوستان", "🎁", CUSTOM_EMOJI_COUPON_ID),
     "test": ("اکانت تست", "🧪", CUSTOM_EMOJI_SERVICE_ID),
+    "wheel": ("گردونه شانس", "🎡", CUSTOM_EMOJI_COUPON_ID),
     "home": ("منوی اصلی", "🏠", CUSTOM_EMOJI_ACCOUNT_ID),
 }
 
@@ -265,24 +272,43 @@ def _premium_icon_for_text(text_value: str) -> str:
 
     return _first_premium_id()
 
+# ---------------------------------------------------------------------------
+# Button colour = the consequence of pressing the button, not how important
+# the button looks. Telegram only has three styles, so the whole product uses
+# exactly three meanings:
+#   primary → navigation and browsing (any destination, back, home)
+#   success → money in, or a positive confirmation
+#   danger  → irreversible: cancel, reject, delete, block, close
+# The resolver below is the single source of truth: the factory always applies
+# its verdict, so an explicit ``style=`` at a call site can never drift from
+# the pattern again.
+_NAV_CALLBACKS = {"u:home", "a:panel"}
+_NAV_WORDS = ("منوی اصلی", "منوی کاربر", "بازگشت", "خانه", "↩", "🏠")
+_DESTRUCTIVE_CALLBACKS = ("cancel", "reject", "delete", "block")
+_DESTRUCTIVE_WORDS = (
+    "انصراف", "لغو", "رد ", "رد:", "حذف", "مسدود", "بلاک", "پاک",
+    "بستن", "❌", "🗑", "⛔",
+)
+_POSITIVE_WORDS = (
+    "شارژ", "تأیید", "تایید", "فعال", "دریافت", "هدیه", "واریز",
+    "کپی", "ذخیره", "✅", "🎁", "💸",
+)
+
 def _premium_style_for_button(text_value: str, callback_data: str = "") -> str:
-    """Choose a Telegram button style from its semantics."""
-    t = f"{text_value or ''} {callback_data or ''}".lower()
+    """Return the pattern colour for a button: primary, success or danger."""
+    text = str(text_value or "")
+    cb = str(callback_data or "")
 
-    if any(x in t for x in (
-        "رد", "حذف", "مسدود", "بلاک", "پاک", "لغو",
-        "بازگشت", "خانه", "منوی اصلی", "danger",
-        "reject", "delete", "clear", "block", "❌", "🗑", "⛔"
-    )):
+    # Navigation wins: going home or back is never an irreversible action,
+    # even when the button is dressed up as one.
+    if cb in _NAV_CALLBACKS or any(w in text for w in _NAV_WORDS):
+        return "primary"
+    if any(w in cb for w in _DESTRUCTIVE_CALLBACKS):
         return "danger"
-
-    if any(x in t for x in (
-        "تأیید", "ثبت", "ارسال فیش", "دریافت", "ذخیره", "فعال",
-        "جایزه", "دعوت", "تحویل", "approve", "save", "add",
-        "✅", "🎁", "💸"
-    )):
+    if any(w in text for w in _DESTRUCTIVE_WORDS):
+        return "danger"
+    if any(w in text for w in _POSITIVE_WORDS):
         return "success"
-
     return "primary"
 
 _LEADING_EMOJI_RE = re.compile(
@@ -321,11 +347,12 @@ def InlineKeyboardButton(text: str, *args, **kwargs):
             kwargs["icon_custom_emoji_id"] = resolved_icon
             text = _strip_leading_unicode_emoji(original_text)
 
-    if not kwargs.get("style"):
-        kwargs["style"] = _premium_style_for_button(
-            original_text,
-            str(kwargs.get("callback_data") or "")
-        )
+    # The pattern wins over any explicit style so the whole product keeps one
+    # colour language; ``style=`` at call sites is advisory only.
+    kwargs["style"] = _premium_style_for_button(
+        original_text,
+        str(kwargs.get("callback_data") or "")
+    )
 
     if not kwargs.get("icon_custom_emoji_id"):
         kwargs.pop("icon_custom_emoji_id", None)
