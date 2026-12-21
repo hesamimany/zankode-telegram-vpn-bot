@@ -71,8 +71,24 @@ DEFAULTS = {
     "vip_min_purchases": "8",
     "special_min_purchases": "4",
     "wallet_min_topup": "50000",
+    # Referral program. `referral_commission_percent` is the rate frozen onto
+    # every new referral; raising or lowering it only affects people who join
+    # afterwards. The buyer's own bonus is capped by `referral_buyer_bonus` and
+    # scales with `referral_buyer_bonus_percent` (100 = always pay the cap, i.e.
+    # the flat bonus this bot shipped with).
+    "referral_enabled": "1",
     "referral_commission_percent": "10",
     "referral_buyer_bonus": "10000",
+    "referral_buyer_bonus_percent": "100",
+    # How many invited friends one referrer is paid for; 0 = unlimited.
+    "referral_max_invites": "0",
+    # Milestone rewards: every `referral_milestone_invites` invites OR every
+    # `referral_milestone_buys` paying invitees unlocks one coupon at
+    # `referral_milestone_percent`. 0 disables that track.
+    "referral_milestone_enabled": "1",
+    "referral_milestone_invites": "10",
+    "referral_milestone_buys": "3",
+    "referral_milestone_percent": "10",
     "test_enabled": "1",
     "test_mode": "inventory",
     "test_xui_inbound_ids": "",
@@ -213,13 +229,21 @@ TEST_REFERRAL_MATURITY_HOURS = 1
 RESERVATION_STALE_MINUTES = 20
 
 # ======================== Referral configuration ========================
-# Legacy milestone settings are kept for backward database compatibility.
-# Existing issued legacy reward coupons remain valid.
+# Runtime values live in the settings table (see `DEFAULTS` above); these are
+# the defaults used when a key was never written. Existing legacy reward
+# coupons issued before the wallet migration remain valid.
 REFERRAL_JOIN_TARGET = 10
 REFERRAL_BUY_TARGET = 3
 REFERRAL_REWARD_PERCENT = 10
 REFERRAL_MATURITY_HOURS = 24
 TEST_REFERRAL_TARGET = 2
+# Runtime defaults for keys an operator never wrote (see `DEFAULTS` above).
+REFERRAL_COMMISSION_PERCENT = 10
+REFERRAL_BUYER_BONUS = 10000
+# How long a claimed milestone coupon stays usable.
+REFERRAL_REWARD_VALID_DAYS = 30
+# Paid invites per referrer; 0 = unlimited.
+REFERRAL_MAX_INVITES = 0
 
 IRAN_TZ = ZoneInfo("Asia/Tehran")
 EXPIRY_WARNING_DAYS = 3

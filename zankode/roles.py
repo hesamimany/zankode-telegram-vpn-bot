@@ -100,6 +100,9 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     CAP_SETTINGS: (
         "a:settings", "a:fj", "a:test", "a:set:",
         "a:usericons", "a:usericon:", "a:usericonsreset",
+        # Referral program: commissions and milestone coupons pay wallet value,
+        # so they sit next to the wheel in the owner-only settings group.
+        "a:referral", "a:reftoggle", "a:refset:",
         # Wheel of fortune: it pays real wallet money, so it stays owner-only.
         "a:wheel", "a:wtoggle", "a:wset:", "a:wprizes", "a:wprizeadd",
         "a:wprizedel:", "a:wreset",
@@ -171,6 +174,14 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "coupon_step": CAP_COUPONS,
     "wheel_cost": CAP_SETTINGS,
     "wheel_cooldown": CAP_SETTINGS,
+    # Referral program settings (payout rates and milestone targets).
+    "ref_percent": CAP_SETTINGS,
+    "ref_bonus": CAP_SETTINGS,
+    "ref_bonus_percent": CAP_SETTINGS,
+    "ref_max_invites": CAP_SETTINGS,
+    "ref_milestone_percent": CAP_SETTINGS,
+    "ref_invites": CAP_SETTINGS,
+    "ref_buys": CAP_SETTINGS,
     "wheel_prize_add": CAP_SETTINGS,
     "target_broadcast": CAP_BROADCAST,
     "wallet_adjust": CAP_WALLET_ADJUST,

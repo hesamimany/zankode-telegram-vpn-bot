@@ -338,10 +338,14 @@ def init_db():
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS referrals(
+            -- One referrer per user: whoever's link they first joined with.
             referred_user_id INTEGER PRIMARY KEY,
             referrer_user_id INTEGER NOT NULL,
             joined_at TEXT NOT NULL,
             qualified_at TEXT,
+            -- Commission rate frozen at join time; later setting changes only
+            -- affect new joins.
+            rate_percent INTEGER,
             FOREIGN KEY(referred_user_id) REFERENCES users(user_id),
             FOREIGN KEY(referrer_user_id) REFERENCES users(user_id)
         );
@@ -362,6 +366,8 @@ def init_db():
             purchase_amount INTEGER NOT NULL,
             commission_amount INTEGER NOT NULL,
             buyer_bonus_amount INTEGER NOT NULL DEFAULT 0,
+            -- The frozen rate this payout used, for reconciliation.
+            rate_percent INTEGER,
             created_at TEXT NOT NULL,
             FOREIGN KEY(order_id) REFERENCES orders(id),
             FOREIGN KEY(referrer_user_id) REFERENCES users(user_id),
@@ -541,6 +547,26 @@ def init_db():
         ensure_column(c, "users", "test_review_required", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "users", "test_review_reason", "TEXT")
         ensure_column(c, "users", "wallet_balance", "INTEGER NOT NULL DEFAULT 0")
+        # Per-referral frozen commission rate (see register_referral).
+        ensure_column(c, "referrals", "rate_percent", "INTEGER")
+        ensure_column(c, "referral_commissions", "rate_percent", "INTEGER")
+        # Referrals that predate per-join locking: there is no history of what
+        # the rate was when they joined, so today's rate becomes their locked
+        # rate — otherwise every old referral would pay whatever the operator
+        # sets next, which is exactly what the freeze is meant to prevent.
+        try:
+            rate_row = c.execute(
+                "SELECT value FROM settings WHERE key='referral_commission_percent'"
+            ).fetchone()
+            legacy_rate = to_int(rate_row["value"]) if rate_row else None
+            if legacy_rate is None:
+                legacy_rate = REFERRAL_COMMISSION_PERCENT
+            c.execute(
+                "UPDATE referrals SET rate_percent=? WHERE rate_percent IS NULL",
+                (max(0, min(100, int(legacy_rate))),)
+            )
+        except Exception:                    # pragma: no cover - defensive
+            log.warning("could not backfill referrals.rate_percent", exc_info=True)
         # Support ticket conversation columns (existing databases predate them).
         ensure_column(c, "tickets", "category", "TEXT NOT NULL DEFAULT 'other'")
         ensure_column(c, "tickets", "subject", "TEXT")
@@ -2800,39 +2826,78 @@ def list_orders(status: Optional[str], page: int):
         """, (status, PAGE_SIZE + 1, off)).fetchall()
 
 def register_referral(referred_uid: int, referrer_uid: int) -> bool:
+    """Record who invited a user. Only the join counts.
+
+    A user is referred by exactly one person: whoever's link they first joined
+    the bot with. A later click on someone else's link is ignored, so this is
+    insert-once per ``referred_user_id``.
+
+    The commission percentage is frozen here, on the referral row: raising or
+    lowering ``referral_commission_percent`` afterwards only affects people who
+    join after the change.
     """
-    Register referrals only for new users. Each user can have one referrer,
-    and self-referrals are rejected.
-    """
+    referred_uid = int(referred_uid)
+    referrer_uid = int(referrer_uid)
     if referred_uid == referrer_uid:
         return False
     referrer = get_user(referrer_uid)
-    if not referrer or referrer["is_blocked"]:
+    if not referrer or int(referrer["is_blocked"] or 0):
         return False
+    rate = int(referral_settings()["percent"])
     try:
         with db() as c:
             c.execute(
-                "INSERT INTO referrals(referred_user_id,referrer_user_id,joined_at) VALUES(?,?,?)",
-                (referred_uid, referrer_uid, now())
+                "INSERT INTO referrals(referred_user_id,referrer_user_id,joined_at,rate_percent) "
+                "VALUES(?,?,?,?)",
+                (referred_uid, referrer_uid, now(), rate)
             )
-        audit(referred_uid, "referral_join", f"referrer={referrer_uid}")
-        return True
     except INTEGRITY_ERRORS:
+        # Already has a referrer (or the referrer vanished between the checks).
         return False
+    audit(referred_uid, "referral_join", f"referrer={referrer_uid};rate={rate}")
+    return True
+
+def referral_settings() -> dict[str, Any]:
+    """The referral program's current configuration (settings table + defaults).
+
+    Read once, so the payout path, the user screens and the admin panel can
+    never disagree about the numbers.
+    """
+    def num(key: str, default: int, high: int) -> int:
+        raw = to_int(setting(key, str(default)))
+        return max(0, min(high, default if raw is None else raw))
+
+    return {
+        "enabled": setting_on("referral_enabled"),
+        # Rate applied to *new* joins; every referral keeps the rate it froze.
+        "percent": num("referral_commission_percent", REFERRAL_COMMISSION_PERCENT, 100),
+        "buyer_bonus_cap": num("referral_buyer_bonus", REFERRAL_BUYER_BONUS, 100_000_000),
+        "buyer_bonus_percent": num("referral_buyer_bonus_percent", 100, 100),
+        # How many invited friends a referrer is paid for. 0 = unlimited.
+        "max_invites": num("referral_max_invites", REFERRAL_MAX_INVITES, 1_000_000),
+        "milestone_enabled": setting_on("referral_milestone_enabled"),
+        "milestone_invites": num("referral_milestone_invites", REFERRAL_JOIN_TARGET, 10_000),
+        "milestone_buys": num("referral_milestone_buys", REFERRAL_BUY_TARGET, 10_000),
+        "milestone_percent": num("referral_milestone_percent", REFERRAL_REWARD_PERCENT, 100),
+    }
 
 def referral_wallet_stats(uid: int) -> dict[str, int]:
+    """Commission counters for one referrer. Blocked invitees are not counted."""
+    cfg = referral_settings()
     with db() as c:
         invited = int(c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=?",
+            "SELECT COUNT(*) FROM referrals r JOIN users u ON u.user_id=r.referred_user_id "
+            "WHERE r.referrer_user_id=? AND u.is_blocked=0",
             (uid,)
         ).fetchone()[0])
         buyers = int(c.execute(
             "SELECT COUNT(DISTINCT referred_user_id) FROM referral_commissions "
-            "WHERE referrer_user_id=?",
+            "WHERE referrer_user_id=? AND commission_amount>0",
             (uid,)
         ).fetchone()[0])
         orders = int(c.execute(
-            "SELECT COUNT(*) FROM referral_commissions WHERE referrer_user_id=?",
+            "SELECT COUNT(*) FROM referral_commissions "
+            "WHERE referrer_user_id=? AND commission_amount>0",
             (uid,)
         ).fetchone()[0])
         earned = int(c.execute(
@@ -2840,19 +2905,64 @@ def referral_wallet_stats(uid: int) -> dict[str, int]:
             "WHERE referrer_user_id=?",
             (uid,)
         ).fetchone()[0])
+        bonus = int(c.execute(
+            "SELECT COALESCE(SUM(amount),0) FROM wallet_transactions "
+            "WHERE user_id=? AND tx_type IN ('referral_welcome_bonus','bonus_code')",
+            (uid,)
+        ).fetchone()[0])
+    max_invites = int(cfg["max_invites"])
     return {
         "invited": invited,
         "buyers": buyers,
         "orders": orders,
         "earned": earned,
+        "bonus": bonus,
+        "max_invites": max_invites,
+        # Invites that still earn commission (the first `max_invites` of them).
+        "earning": invited if max_invites <= 0 else min(invited, max_invites),
     }
 
-def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
+def referral_locked_rates(uid: int) -> list[dict[str, int]]:
+    """The rates this referrer's invites froze, newest rate groups last."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT COALESCE(rate_percent,?) rate,COUNT(*) n FROM referrals "
+            "WHERE referrer_user_id=? GROUP BY COALESCE(rate_percent,?) "
+            "ORDER BY rate",
+            (int(referral_settings()["percent"]), uid, int(referral_settings()["percent"]))
+        ).fetchall()
+    return [{"rate": int(r["rate"]), "count": int(r["n"])} for r in rows]
+
+def _referral_earning_slot(c, referrer_uid: int, referred_uid: int) -> int:
+    """1-based position of a referral among its referrer's invites, oldest first."""
+    row = c.execute(
+        "SELECT joined_at FROM referrals WHERE referred_user_id=?", (int(referred_uid),)
+    ).fetchone()
+    if not row:
+        return 0
+    joined = row["joined_at"]
+    count = c.execute(
+        "SELECT COUNT(*) n FROM referrals WHERE referrer_user_id=? "
+        "AND (joined_at<? OR (joined_at=? AND referred_user_id<=?))",
+        (int(referrer_uid), joined, joined, int(referred_uid))
+    ).fetchone()
+    return int(count["n"] or 0)
+
+def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, Any]]:
+    """Idempotent per completed order.
+
+      - The referrer earns **their frozen rate** of the purchase, not the live
+        setting. A referrer is paid only for their first ``referral_max_invites``
+        invites (0 = no limit).
+      - The buyer gets a one-time wallet bonus on their first successful
+        purchase, capped by ``referral_buyer_bonus`` and scaled by
+        ``referral_buyer_bonus_percent``. The bonus is the buyer's, so it is paid
+        even when the referrer is blocked or out of invite slots.
     """
-    Idempotent per completed order:
-      - inviter gets X% of every successful referred purchase.
-      - referred buyer gets a one-time wallet bonus on their first successful purchase.
-    """
+    cfg = referral_settings()
+    if not cfg["enabled"]:
+        return None
+
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
@@ -2867,7 +2977,7 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
 
         referred_uid = int(order["user_id"])
         rel = c.execute(
-            "SELECT referrer_user_id,qualified_at FROM referrals WHERE referred_user_id=?",
+            "SELECT referrer_user_id,rate_percent FROM referrals WHERE referred_user_id=?",
             (referred_uid,)
         ).fetchone()
         if not rel:
@@ -2879,11 +2989,11 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
             c.rollback()
             return None
 
-        existing = c.execute(
-            "SELECT 1 FROM referral_commissions WHERE order_id=?",
-            (order_id,)
-        ).fetchone()
-        if existing:
+        # One transaction pays or pays nothing: any row for this order means the
+        # payout already happened.
+        if c.execute(
+            "SELECT 1 FROM referral_commissions WHERE order_id=? LIMIT 1", (order_id,)
+        ).fetchone():
             c.rollback()
             return None
 
@@ -2895,30 +3005,47 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
             "SELECT wallet_balance FROM users WHERE user_id=?",
             (referred_uid,)
         ).fetchone()
-        if not referrer or not buyer or int(referrer["is_blocked"] or 0):
+        if not buyer:
             c.rollback()
             return None
 
-        pct = to_int(setting("referral_commission_percent", "10"))
-        pct = min(100, max(0, pct if pct is not None else 10))
         purchase_amount = int(order["final_amount"])
-        commission = (purchase_amount * pct) // 100
+        # The frozen rate is authoritative; a row created before per-join
+        # locking existed falls back to the live setting.
+        rate = rel["rate_percent"]
+        rate = int(cfg["percent"] if rate is None else rate)
+        rate = max(0, min(100, rate))
 
-        # Buyer bonus is only for their actual first successful paid purchase.
+        commission = 0
+        capped = ""
+        if referrer is None or int(referrer["is_blocked"] or 0):
+            capped = "blocked"
+        elif int(cfg["max_invites"]) > 0:
+            slot = _referral_earning_slot(c, referrer_uid, referred_uid)
+            if slot <= 0 or slot > int(cfg["max_invites"]):
+                capped = "invite_cap"
+        if not capped:
+            commission = (purchase_amount * rate) // 100
+
+        # Buyer bonus belongs to their actual first successful paid purchase.
         prior_paid = c.execute(
             "SELECT 1 FROM orders WHERE user_id=? AND status=? AND final_amount>0 AND id<>? LIMIT 1",
             (referred_uid, COMPLETED, order_id)
         ).fetchone()
         buyer_bonus = 0
-        if not prior_paid:
-            bonus_setting = to_int(setting("referral_buyer_bonus", "10000"))
-            buyer_bonus = max(0, bonus_setting if bonus_setting is not None else 10000)
+        if not prior_paid and int(cfg["buyer_bonus_percent"]) > 0:
+            scaled = (purchase_amount * int(cfg["buyer_bonus_percent"])) // 100
+            buyer_bonus = min(int(cfg["buyer_bonus_cap"]), scaled)
 
+        stamp = now()
+        referrer_balance = 0
+        if referrer is not None:
+            referrer_balance = int(referrer["wallet_balance"] or 0)
         if commission > 0:
-            new_ref_bal = int(referrer["wallet_balance"] or 0) + commission
+            referrer_balance += commission
             c.execute(
                 "UPDATE users SET wallet_balance=? WHERE user_id=?",
-                (new_ref_bal, referrer_uid)
+                (referrer_balance, referrer_uid)
             )
             c.execute(
                 "INSERT INTO wallet_transactions("
@@ -2927,18 +3054,27 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
                 (
                     referrer_uid, commission, "referral_commission",
                     "order", order_id,
-                    f"{pct}% کمیسیون خرید کاربر معرفی‌شده {referred_uid}",
-                    now()
+                    f"{rate}% کمیسیون خرید کاربر معرفی‌شده {referred_uid}",
+                    stamp
                 )
             )
-        else:
-            new_ref_bal = int(referrer["wallet_balance"] or 0)
+
+        c.execute(
+            "INSERT INTO referral_commissions("
+            "order_id,referrer_user_id,referred_user_id,purchase_amount,"
+            "commission_amount,buyer_bonus_amount,rate_percent,created_at"
+            ") VALUES(?,?,?,?,?,?,?,?)",
+            (
+                order_id, referrer_uid, referred_uid, purchase_amount,
+                commission, buyer_bonus, rate, stamp
+            )
+        )
 
         if buyer_bonus > 0:
-            new_buyer_bal = int(buyer["wallet_balance"] or 0) + buyer_bonus
+            buyer_balance = int(buyer["wallet_balance"] or 0) + buyer_bonus
             c.execute(
                 "UPDATE users SET wallet_balance=? WHERE user_id=?",
-                (new_buyer_bal, referred_uid)
+                (buyer_balance, referred_uid)
             )
             c.execute(
                 "INSERT INTO wallet_transactions("
@@ -2948,26 +3084,16 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
                     referred_uid, buyer_bonus, "referral_welcome_bonus",
                     "order", order_id,
                     "هدیه اولین خرید از طریق لینک دعوت",
-                    now()
+                    stamp
                 )
             )
         else:
-            new_buyer_bal = int(buyer["wallet_balance"] or 0)
+            buyer_balance = int(buyer["wallet_balance"] or 0)
 
-        c.execute(
-            "INSERT INTO referral_commissions("
-            "order_id,referrer_user_id,referred_user_id,purchase_amount,"
-            "commission_amount,buyer_bonus_amount,created_at"
-            ") VALUES(?,?,?,?,?,?,?)",
-            (
-                order_id, referrer_uid, referred_uid, purchase_amount,
-                commission, buyer_bonus, now()
-            )
-        )
         c.execute(
             "UPDATE referrals SET qualified_at=COALESCE(qualified_at,?) "
             "WHERE referred_user_id=?",
-            (now(), referred_uid)
+            (stamp, referred_uid)
         )
 
         c.commit()
@@ -2975,11 +3101,12 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
             "referrer_uid": referrer_uid,
             "referred_uid": referred_uid,
             "purchase_amount": purchase_amount,
+            "rate": rate,
             "commission": commission,
+            "capped": capped,
             "buyer_bonus": buyer_bonus,
-            "referrer_balance": new_ref_bal,
-            "buyer_balance": new_buyer_bal,
-            "percent": pct,
+            "referrer_balance": referrer_balance,
+            "buyer_balance": buyer_balance,
         }
     except INTEGRITY_ERRORS:
         c.rollback()
@@ -2991,74 +3118,69 @@ def apply_referral_wallet_rewards(order_id: int) -> Optional[dict[str, int]]:
         c.close()
 
 def referral_stats(uid: int) -> dict[str, Any]:
-    cutoff = db_dt(iran_now() - timedelta(hours=REFERRAL_MATURITY_HOURS))
+    """Milestone progress.
+
+    A milestone unlocks from **either** track: ``milestone_invites`` friends
+    joined, or ``milestone_buys`` of them paid. Thresholds are cumulative, so
+    milestone 3 needs three times the base target. A track configured as 0 is
+    switched off.
+    """
+    cfg = referral_settings()
     with db() as c:
-        total_joined = c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=?", (uid,)
-        ).fetchone()[0]
-        joined = c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=? AND (joined_at<=? OR qualified_at IS NOT NULL)",
-            (uid, cutoff)
-        ).fetchone()[0]
-        qualified = c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=? AND qualified_at IS NOT NULL",
+        joined = int(c.execute(
+            "SELECT COUNT(*) FROM referrals r JOIN users u ON u.user_id=r.referred_user_id "
+            "WHERE r.referrer_user_id=? AND u.is_blocked=0",
             (uid,)
-        ).fetchone()[0]
-        rewards = c.execute(
+        ).fetchone()[0])
+        qualified = int(c.execute(
+            "SELECT COUNT(DISTINCT r.referred_user_id) FROM referrals r "
+            "JOIN users u ON u.user_id=r.referred_user_id "
+            "WHERE r.referrer_user_id=? AND r.qualified_at IS NOT NULL AND u.is_blocked=0",
+            (uid,)
+        ).fetchone()[0])
+        rewards = int(c.execute(
             "SELECT COUNT(*) FROM referral_rewards WHERE owner_user_id=?", (uid,)
-        ).fetchone()[0]
-    next_milestone = int(rewards) + 1
-    join_goal = next_milestone * REFERRAL_JOIN_TARGET
-    buy_goal = next_milestone * REFERRAL_BUY_TARGET
-    claimable = int(joined) >= join_goal and int(qualified) >= buy_goal
+        ).fetchone()[0])
+
+    next_milestone = rewards + 1
+    invite_target = int(cfg["milestone_invites"])
+    buy_target = int(cfg["milestone_buys"])
+    join_goal = next_milestone * invite_target if invite_target > 0 else 0
+    buy_goal = next_milestone * buy_target if buy_target > 0 else 0
+    invite_hit = bool(join_goal) and joined >= join_goal
+    buy_hit = bool(buy_goal) and qualified >= buy_goal
     return {
-        "joined": int(joined),
-        "total_joined": int(total_joined),
-        "qualified": int(qualified),
-        "rewards": int(rewards),
+        "joined": joined,
+        "total_joined": joined,
+        "qualified": qualified,
+        "rewards": rewards,
         "next_milestone": next_milestone,
+        "invite_target": invite_target,
+        "buy_target": buy_target,
         "join_goal": join_goal,
         "buy_goal": buy_goal,
-        "claimable": claimable,
+        "invite_hit": invite_hit,
+        "buy_hit": buy_hit,
+        "reward_percent": int(cfg["milestone_percent"]),
+        "enabled": bool(cfg["enabled"]) and bool(cfg["milestone_enabled"]),
+        "claimable": bool(cfg["enabled"]) and bool(cfg["milestone_enabled"])
+                     and (invite_hit or buy_hit),
     }
 
-def mark_referral_qualified(referred_uid: int) -> Optional[int]:
-    c = db()
-    try:
-        c.execute("BEGIN IMMEDIATE")
-        paid = c.execute(
-            "SELECT 1 FROM orders WHERE user_id=? AND status=? AND final_amount>0 LIMIT 1",
-            (referred_uid, COMPLETED)
-        ).fetchone()
-        if not paid:
-            c.rollback()
-            return None
-
-        row = c.execute(
-            "SELECT referrer_user_id,qualified_at FROM referrals WHERE referred_user_id=?",
-            (referred_uid,)
-        ).fetchone()
-        if not row or row["qualified_at"]:
-            c.rollback()
-            return None
-
-        cur = c.execute(
-            "UPDATE referrals SET qualified_at=? "
-            "WHERE referred_user_id=? AND qualified_at IS NULL",
-            (now(), referred_uid)
-        )
-        if cur.rowcount != 1:
-            c.rollback()
-            return None
-
-        referrer_uid = int(row["referrer_user_id"])
-        c.commit()
-        return referrer_uid
-    except Exception:
-        c.rollback()
-        raise
-    finally:
-        c.close()
+def referral_milestone_hint(stats: dict[str, Any]) -> str:
+    """One-line progress note shared by the claim reply and the referral screen."""
+    if not stats["enabled"]:
+        return "جایزه مرحله‌ای فعلاً غیرفعال است."
+    parts: list[str] = []
+    if stats["join_goal"]:
+        parts.append(f"دعوت‌شده‌ها {stats['joined']}/{stats['join_goal']}")
+    if stats["buy_goal"]:
+        parts.append(f"خریداران {stats['qualified']}/{stats['buy_goal']}")
+    progress = " • ".join(parts) if parts else "هدف مرحله تعریف نشده"
+    return (
+        f"🎯 مرحله {stats['next_milestone']} (کد تخفیف "
+        f"{stats['reward_percent']}٪): {progress}"
+    )
 
 def referral_reward_rows(uid: int):
     with db() as c:
@@ -3068,52 +3190,65 @@ def referral_reward_rows(uid: int):
         ).fetchall()
 
 def claim_referral_reward(uid: int) -> tuple[bool, str]:
+    """Issue one milestone coupon. Re-validates inside the transaction."""
     stats = referral_stats(uid)
+    if not stats["enabled"]:
+        return False, referral_milestone_hint(stats)
     if not stats["claimable"]:
-        return False, (
-            f"هنوز جایزه مرحله {stats['next_milestone']} آماده نیست.\n"
-            f"معرفی: {stats['joined']}/{stats['join_goal']}\n"
-            f"خرید تکمیل‌شده معرفی‌ها: {stats['qualified']}/{stats['buy_goal']}"
-        )
+        return False, "هنوز جایزه‌ای آماده نیست.\n" + referral_milestone_hint(stats)
 
-    milestone = stats["next_milestone"]
-    code = f"REF{str(uid)[-5:]}M{milestone}{secrets.token_hex(2).upper()}"
+    cfg = referral_settings()
+    percent = int(cfg["milestone_percent"])
+    if percent <= 0:
+        return False, "درصد جایزه مرحله‌ای تنظیم نشده است."
 
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
 
-        # Re-check inside the transaction so the reward cannot be issued twice.
-        existing = c.execute(
+        # Recount inside the transaction: two taps must not issue two codes.
+        rewards = int(c.execute(
+            "SELECT COUNT(*) FROM referral_rewards WHERE owner_user_id=?", (uid,)
+        ).fetchone()[0])
+        milestone = rewards + 1
+        if c.execute(
             "SELECT 1 FROM referral_rewards WHERE owner_user_id=? AND milestone=?",
             (uid, milestone)
-        ).fetchone()
-        if existing:
+        ).fetchone():
             c.rollback()
             return False, "این جایزه قبلاً صادر شده."
 
-        cutoff = db_dt(iran_now() - timedelta(hours=REFERRAL_MATURITY_HOURS))
-        joined = c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=? AND (joined_at<=? OR qualified_at IS NOT NULL)",
-            (uid, cutoff)
-        ).fetchone()[0]
-        qualified = c.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_user_id=? AND qualified_at IS NOT NULL",
+        joined = int(c.execute(
+            "SELECT COUNT(*) FROM referrals r JOIN users u ON u.user_id=r.referred_user_id "
+            "WHERE r.referrer_user_id=? AND u.is_blocked=0",
             (uid,)
-        ).fetchone()[0]
-        if joined < milestone * REFERRAL_JOIN_TARGET or qualified < milestone * REFERRAL_BUY_TARGET:
+        ).fetchone()[0])
+        qualified = int(c.execute(
+            "SELECT COUNT(DISTINCT r.referred_user_id) FROM referrals r "
+            "JOIN users u ON u.user_id=r.referred_user_id "
+            "WHERE r.referrer_user_id=? AND r.qualified_at IS NOT NULL AND u.is_blocked=0",
+            (uid,)
+        ).fetchone()[0])
+        invite_target = int(cfg["milestone_invites"])
+        buy_target = int(cfg["milestone_buys"])
+        invite_hit = bool(invite_target) and joined >= milestone * invite_target
+        buy_hit = bool(buy_target) and qualified >= milestone * buy_target
+        if not (invite_hit or buy_hit):
             c.rollback()
             return False, "شرایط جایزه هنوز کامل نشده."
 
+        code = f"REF{str(uid)[-5:]}M{milestone}{secrets.token_hex(2).upper()}"
+        stamp = now()
         c.execute(
-            "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,created_at) "
-            "VALUES(?,'percent',?,1,0,1,?)",
-            (code, REFERRAL_REWARD_PERCENT, now())
+            "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
+            "created_at,expires_at,min_amount,max_discount,owner_user_id) "
+            "VALUES(?,'percent',?,1,0,1,?,?,0,0,?)",
+            (code, percent, stamp, coupon_expiry_from_days(REFERRAL_REWARD_VALID_DAYS), int(uid))
         )
         c.execute(
             "INSERT INTO referral_rewards(owner_user_id,milestone,coupon_code,created_at) "
             "VALUES(?,?,?,?)",
-            (uid, milestone, code, now())
+            (uid, milestone, code, stamp)
         )
         c.commit()
     except INTEGRITY_ERRORS:
@@ -3124,6 +3259,54 @@ def claim_referral_reward(uid: int) -> tuple[bool, str]:
 
     audit(uid, "referral_reward_claim", f"milestone={milestone},code={code}")
     return True, code
+
+def referral_admin_summary() -> dict[str, Any]:
+    """Program totals for the owner panel: what it paid, and to whom."""
+    with db() as c:
+        referrers = int(c.execute(
+            "SELECT COUNT(DISTINCT referrer_user_id) FROM referrals").fetchone()[0])
+        invited = int(c.execute(
+            "SELECT COUNT(DISTINCT referred_user_id) FROM referrals").fetchone()[0])
+        totals = c.execute(
+            "SELECT COUNT(*) n, COALESCE(SUM(commission_amount),0) paid, "
+            "COALESCE(SUM(buyer_bonus_amount),0) bonuses, "
+            "COUNT(DISTINCT referred_user_id) buyers "
+            "FROM referral_commissions"
+        ).fetchone()
+        rewards = int(c.execute("SELECT COUNT(*) FROM referral_rewards").fetchone()[0])
+        rates = c.execute(
+            "SELECT COALESCE(rate_percent,0) rate,COUNT(*) n FROM referrals "
+            "GROUP BY COALESCE(rate_percent,0) ORDER BY rate"
+        ).fetchall()
+        top = c.execute(
+            "SELECT rc.referrer_user_id uid,u.full_name name,u.username,"
+            "COALESCE(SUM(rc.commission_amount),0) earned,COUNT(*) orders "
+            "FROM referral_commissions rc LEFT JOIN users u ON u.user_id=rc.referrer_user_id "
+            "GROUP BY rc.referrer_user_id,u.full_name,u.username "
+            "ORDER BY earned DESC LIMIT 5"
+        ).fetchall()
+    return {
+        "referrers": referrers,
+        "invited": invited,
+        "orders": int(totals["n"] or 0),
+        "paid": int(totals["paid"] or 0),
+        "bonuses": int(totals["bonuses"] or 0),
+        "buyers": int(totals["buyers"] or 0),
+        "rewards": rewards,
+        "rates": [
+            {"rate": int(r["rate"]), "count": int(r["n"])} for r in rates
+        ],
+        "top": [
+            {
+                "uid": int(r["uid"]),
+                "name": str(r["name"] or ""),
+                "username": str(r["username"] or ""),
+                "earned": int(r["earned"] or 0),
+                "orders": int(r["orders"] or 0),
+            }
+            for r in top
+        ],
+    }
 
 def referral_reward_owner(code: str):
     with db() as c:

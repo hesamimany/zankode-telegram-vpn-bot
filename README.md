@@ -267,7 +267,7 @@ Each user has an independent wallet for purchases, top-ups, referral commissions
   Referral
 </h2>
 
-Users receive personal referral links and can earn wallet rewards by inviting new customers.
+Users receive personal referral links and can earn wallet rewards by inviting new customers. A user is referred by exactly the first link they joined with; the commission percentage is frozen on that referral, so changing the rate later only affects new joins. A referrer can be paid for a configurable number of invites. Milestone rewards pay a personal discount coupon for every *X* invites **or** every *Y* paying invitees, and the rate, invite ceiling, buyer bonus and both milestone targets are set from the admin panel (**⚙️ تنظیمات → 🎁 برنامه دعوت دوستان**), which also reports total payouts and the top referrers.
 
 ---
 

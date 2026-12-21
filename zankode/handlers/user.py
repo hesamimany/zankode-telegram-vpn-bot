@@ -126,7 +126,8 @@ async def user_callback(q, context, data: str):
             for tx in txs:
                 sign = "+" if int(tx["amount"]) >= 0 else ""
                 lines.append(
-                    f"{sign}{money(tx['amount'])} • {esc(tx['tx_type'])} • {esc(tx['created_at'])}"
+                    f"{sign}{money(tx['amount'])} • {esc(tx_label(tx['tx_type']))}"
+                    f" • {esc(jalali_date(tx['created_at']))}"
                 )
 
         await edit(
@@ -532,70 +533,56 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:referral":
-        s = referral_wallet_stats(uid)
         bot_username = context.bot.username
         if not bot_username:
             me = await context.bot.get_me()
             bot_username = me.username
 
-        percent = min(100, max(0, to_int(setting("referral_commission_percent", "10")) or 10))
-        buyer_bonus = max(0, to_int(setting("referral_buyer_bonus", "10000")) or 10000)
-        ref_link = f"https://t.me/{bot_username}?start=ref_{uid}"
-        share_url = (
-            "https://t.me/share/url?url="
-            + quote(ref_link, safe="")
-            + "&text="
-            + quote(
-                f"با لینک من بیا {esc(brand())}؛ بعد از اولین خرید {buyer_bonus:,} تومان هدیه کیف پول می‌گیری 👇",
-                safe=""
-            )
-        )
-
-        text_ref = (
-            "🎁 <b>رفیقات رو دعوت کن، کیف پولت شارژ می‌شه</b>\n\n"
-            f"هر رفیقی که با لینک اختصاصی تو وارد {esc(brand())} بشه و خرید موفق انجام بده، "
-            f"<b>{percent}٪ مبلغ خریدش</b> مستقیم به کیف پول تو اضافه می‌شه. 💳\n\n"
-            f"🎉 خود رفیقت هم روی <b>اولین خرید موفق</b> "
-            f"<b>{money(buyer_bonus)}</b> هدیه داخل کیف پولش می‌گیره.\n\n"
-            f"👥 دعوت‌شده‌ها: <b>{s['invited']}</b>\n"
-            f"🛒 دوستان خریدار: <b>{s['buyers']}</b>\n"
-            f"✅ خریدهای پورسانت‌دار: <b>{s['orders']}</b>\n"
-            f"💰 درآمد دعوت شما: <b>{money(s['earned'])}</b>\n"
-            f"💳 موجودی فعلی کیف پول: <b>{money(wallet_balance(uid))}</b>\n\n"
-            "🔗 <b>لینک اختصاصی شما:</b>\n"
-            f"<code>{esc(ref_link)}</code>"
-        )
-
+        stats = referral_stats(uid)
         await edit(
             q,
-            text_ref,
-            InlineKeyboardMarkup([
-                [InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share_url, style="primary")],
-                [user_menu_button("wallet", "مشاهده کیف پول", callback_data="u:wallet", style="success")],
-                [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")],
-            ])
+            referral_text(uid, bot_username),
+            referral_kb(uid, bot_username, claimable=stats["claimable"]),
         )
         return
 
     if data == "u:refclaim":
+        ok, result = claim_referral_reward(uid)
+        milestone = referral_stats(uid)
+        bot_username = context.bot.username or ""
+        if not ok:
+            await answer(q, result, True)
+            await edit(
+                q,
+                referral_text(uid, bot_username),
+                referral_kb(uid, bot_username, claimable=milestone["claimable"]),
+            )
+            return
+        await answer(q, "🎉 جایزه مرحله صادر شد.")
         await edit(
             q,
-            f"🎁 <b>سیستم دعوت {esc(brand())} تغییر کرده</b>\n\n"
-            "از این به بعد جایزه دعوت به‌صورت خودکار داخل کیف پول واریز می‌شود؛ "
-            "نیازی به دریافت کد جایزه نیست.",
+            "🎁 <b>جایزه مرحله‌ای صادر شد</b>\n\n"
+            f"🎟 کد تخفیف اختصاصی شما:\n<code>{esc(result)}</code>\n\n"
+            f"💯 درصد تخفیف: <b>{milestone['reward_percent']}٪</b>\n"
+            f"⏳ اعتبار: <b>{REFERRAL_REWARD_VALID_DAYS} روز</b>\n"
+            "این کد فقط برای حساب شما کار می‌کند و یک‌بار مصرف است.\n\n"
+            + referral_milestone_hint(milestone),
             InlineKeyboardMarkup([
-                [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
-                [user_menu_button("wallet", "کیف پول", callback_data="u:wallet", style="primary")],
-            ])
+                [user_button("🎁 دعوت دوستان", callback_data="u:referral", style="success")],
+                [user_button("🛒 خرید سرویس", callback_data="u:plans", style="primary")],
+                [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
+            ]),
         )
         return
 
     if data == "u:refrewards":
         rewards = referral_reward_rows(uid)
+        stats = referral_stats(uid)
         if not rewards:
             await edit(
                 q,
-                "🏆 <b>جایزه‌های من</b>\n\nهنوز کد جایزه‌ای دریافت نکردی.",
+                "🏆 <b>جایزه‌های من</b>\n\nهنوز جایزه مرحله‌ای نگرفته‌ای.\n"
+                + referral_milestone_hint(stats),
                 InlineKeyboardMarkup([
                     [user_button("🎁 دعوت دوستان", callback_data="u:referral", style="success")],
                     [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
@@ -608,8 +595,9 @@ async def user_callback(q, context, data: str):
             state = "✅ استفاده‌شده" if r["used_at"] else "🎟 آماده استفاده"
             lines.append(
                 f"\nمرحله {r['milestone']} • {state}\n"
-                f"<code>{esc(r['coupon_code'])}</code>"
+                f"<code>{esc(r['coupon_code'])}</code> • {esc(jalali_date(r['created_at']))}"
             )
+        lines.append("\n" + referral_milestone_hint(stats))
 
         await edit(
             q,

@@ -1697,6 +1697,51 @@ async def admin_callback(q, context, data: str):
         await render_settings(q)
         return
 
+    if data == "a:referral":
+        await render_referral_admin(q)
+        return
+
+    if data == "a:reftoggle":
+        new_state = "0" if setting_on("referral_enabled") else "1"
+        set_setting("referral_enabled", new_state)
+        audit(aid, "referral_toggle", new_state)
+        await render_referral_admin(q)
+        return
+
+    if data.startswith("a:refset:"):
+        key = data.rsplit(":", 1)[1]
+        if key == "milestonetoggle":
+            new_state = "0" if setting_on("referral_milestone_enabled") else "1"
+            set_setting("referral_milestone_enabled", new_state)
+            audit(aid, "referral_milestone_toggle", new_state)
+            await render_referral_admin(q)
+            return
+        prompts = {
+            "percent": ("ref_percent", "💰 درصد کمیسیون معرف را بفرست (۰ تا ۱۰۰).\n"
+                                      "فقط روی ورودی‌های جدید اثر دارد.\nمثال: <code>10</code>"),
+            "maxinvites": ("ref_max_invites", "🎫 چند دعوت از هر معرف پورسانت بگیرد؟\n"
+                                             "۰ = بدون سقف.\nمثال: <code>50</code>"),
+            "bonus": ("ref_bonus", "🎉 سقف هدیه اولین خرید (تومان).\nمثال: <code>10000</code>"),
+            "bonuspercent": ("ref_bonus_percent", "📊 هدیه چند درصد مبلغ خرید باشد؟ (۱۰۰ = همیشه تا سقف)\nمثال: <code>10</code>"),
+            "milestonepercent": ("ref_milestone_percent", "🎟 درصد کد تخفیف جایزه مرحله‌ای.\nمثال: <code>10</code>"),
+            "invites": ("ref_invites", "🎯 چند دعوت = یک جایزه؟ (۰ = این مسیر خاموش)\nمثال: <code>10</code>"),
+            "buys": ("ref_buys", "🛒 چند خریدار = یک جایزه؟ (۰ = این مسیر خاموش)\nمثال: <code>3</code>"),
+        }
+        entry = prompts.get(key)
+        if not entry:
+            await answer(q, "گزینه پیدا نشد.", True)
+            return
+        action, prompt = entry
+        set_action(aid, action)
+        await edit(
+            q,
+            prompt,
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔙 برنامه دعوت", callback_data="a:referral")
+            ]]),
+        )
+        return
+
     if data == "a:fj":
         await render_force_join(q)
         return

@@ -1198,6 +1198,75 @@ async def render_ticket(q, context, tid: int):
         admin_ticket_kb(tid, getattr(q.from_user, "id", None), t),
     )
 
+async def render_referral_admin(q):
+    """Owner view: what the referral program pays, and to whom."""
+    cfg = referral_settings()
+    totals = referral_admin_summary()
+
+    top_lines = []
+    for i, row in enumerate(totals["top"], 1):
+        who = row["name"] or f"#{row['uid']}"
+        if row["username"]:
+            who += f" (@{row['username']})"
+        top_lines.append(
+            f"{i}. {esc(who)} — <b>{money(row['earned'])}</b>"
+            f" • {row['orders']} خرید"
+        )
+
+    rate_lines = " • ".join(
+        f"{row['rate']}٪: {row['count']}" for row in totals["rates"]
+    ) or "—"
+    cap_text = "بدون سقف" if cfg["max_invites"] <= 0 else f"{cfg['max_invites']} دعوت"
+
+    await edit(
+        q,
+        "🎁 <b>برنامه دعوت دوستان</b>\n\n"
+        f"وضعیت: {'روشن ✅' if cfg['enabled'] else 'خاموش ⛔'}\n"
+        f"💰 کمیسیون معرف: <b>{cfg['percent']}٪</b> از هر خرید — فقط روی "
+        "<b>ورودی‌های جدید</b> اثر دارد؛ هر دعوت درصد روز ورودش را نگه می‌دارد\n"
+        f"🎫 سقف دعوت پورسانت‌دار هر معرف: <b>{cap_text}</b>\n"
+        f"🎉 هدیه خریدار: <b>{money(cfg['buyer_bonus_cap'])}</b>"
+        f" • {cfg['buyer_bonus_percent']}٪ مبلغ خرید (هر کدام کمتر بود)\n\n"
+        f"🏆 <b>جایزه مرحله‌ای</b> {'روشن ✅' if cfg['milestone_enabled'] else 'خاموش ⛔'}\n"
+        f"🎯 هر <b>{cfg['milestone_invites']}</b> دعوت یا هر <b>{cfg['milestone_buys']}</b> خریدار\n"
+        f"🎟 جایزه: کد تخفیف <b>{cfg['milestone_percent']}٪</b>\n\n"
+        f"👥 معرف‌ها: <b>{totals['referrers']}</b> • دعوت‌شده‌ها: <b>{totals['invited']}</b>\n"
+        f"🔒 درصدهای قفل‌شده: {rate_lines}\n"
+        f"🛒 خریدهای پورسانت‌دار: <b>{totals['orders']}</b>"
+        f" • خریداران: <b>{totals['buyers']}</b>\n"
+        f"💸 مجموع کمیسیون: <b>{money(totals['paid'])}</b>\n"
+        f"🎁 مجموع هدیه خریداران: <b>{money(totals['bonuses'])}</b>\n"
+        f"🏅 جایزه‌های مرحله‌ای صادرشده: <b>{totals['rewards']}</b>\n\n"
+        + (
+            "🥇 <b>بیشترین درآمد دعوت:</b>\n" + "\n".join(top_lines)
+            if top_lines else "هنوز کمیسیونی پرداخت نشده."
+        ),
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "⛔ خاموش کن" if cfg["enabled"] else "✅ روشن کن",
+                callback_data="a:reftoggle",
+            )],
+            [InlineKeyboardButton(
+                "🏆 جایزه مرحله‌ای" + (" را خاموش کن" if cfg["milestone_enabled"] else " را روشن کن"),
+                callback_data="a:refset:milestonetoggle",
+            )],
+            [
+                InlineKeyboardButton("💰 درصد کمیسیون", callback_data="a:refset:percent"),
+                InlineKeyboardButton("🎫 سقف دعوت", callback_data="a:refset:maxinvites"),
+            ],
+            [
+                InlineKeyboardButton("🎉 سقف هدیه", callback_data="a:refset:bonus"),
+                InlineKeyboardButton("📊 درصد هدیه", callback_data="a:refset:bonuspercent"),
+            ],
+            [
+                InlineKeyboardButton("🎟 درصد کد جایزه", callback_data="a:refset:milestonepercent"),
+                InlineKeyboardButton("🎯 تعداد دعوت", callback_data="a:refset:invites"),
+            ],
+            [InlineKeyboardButton("🛒 تعداد خریدار", callback_data="a:refset:buys")],
+            [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
+        ]),
+    )
+
 async def render_settings(q):
     unpaid_h = to_int(setting("unpaid_order_expiry_hours", "24"))
     test_low = to_int(setting("test_low_stock_threshold", "3"))
@@ -1239,6 +1308,7 @@ async def render_settings(q):
             ],
             [InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:fj")],
             [InlineKeyboardButton("🧪 اکانت تست", callback_data="a:test")],
+            [InlineKeyboardButton("🎁 برنامه دعوت دوستان", callback_data="a:referral")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 موجودی کانفیگ تست", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
