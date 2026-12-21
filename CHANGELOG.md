@@ -43,6 +43,7 @@
 - `docs/tickets.md` documents the ticket tables, both flows, the SLA settings and the permission mapping.
 
 ### Fixed
+- Referral screens and the milestone claim button did nothing on a **PostgreSQL** deployment: `referral_locked_rates` grouped by `COALESCE(rate_percent, ?)`, and PostgreSQL rejects a bound parameter inside the grouping expression (`column must appear in the GROUP BY clause`). The rows are grouped in Python now, and `tests/test_postgres_backend.py` covers the screen render, the locked-rate listing and a frozen-rate payout so a SQLite-only suite can no longer hide it.
 - The crypto invoice ledger now lives in the bot's own Postgres (`payments` database) instead of a separate SQLite file: same server and credentials, so there is one store to operate. The admin backup now includes it under `payments/` in the archive, and a ledger it cannot read is reported inside the archive instead of being silently skipped. `PAYMENTS_DB_URL` still overrides; a SQLite bot keeps the old side-by-side file for local runs.
 - Card inserts go through the backend-neutral `RETURNING id` helper. On PostgreSQL `cursor.lastrowid` is `None`, so the legacy-card import at startup crashed the bot before polling began.
 - Wallet top-up screens and the settings page read the active card from the card table instead of the legacy `card_number` setting, so they can no longer show a card the panel does not list.
