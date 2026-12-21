@@ -173,6 +173,54 @@ class PostgresBackendTests(unittest.TestCase):
         """main() calls this before polling; PRAGMA quick_check crashed it."""
         storage.database_integrity_check()
 
+    def test_referral_screen_queries_work_on_postgres(self):
+        """Grouping with a bound parameter is SQLite-only.
+
+        ``referral_locked_rates`` used ``GROUP BY COALESCE(rate_percent, ?)``,
+        which PostgreSQL rejects ("column must appear in the GROUP BY clause"),
+        so the 🎁 دعوت دوستان screen and the claim button did nothing on a
+        Postgres deployment. The rates are grouped in Python now.
+        """
+        from zankode import ui
+
+        # The class-level tearDown wipes `settings`; init_db() re-seeds the
+        # defaults (DO NOTHING), which is exactly what a restart does.
+        storage.init_db()
+        with storage.db() as c:
+            plan = c.execute("SELECT * FROM plans ORDER BY price LIMIT 1").fetchone()
+        storage.upsert_user(_user(8101, "ref_owner", "Owner"))
+        storage.upsert_user(_user(8102, "ref_friend", "Friend"))
+        storage.upsert_user(_user(8103, "ref_friend2", "Friend2"))
+
+        storage.register_referral(8102, 8101)                # frozen at the default
+        self.assertEqual(storage.referral_locked_rates(8101), [{"rate": 10, "count": 1}])
+
+        storage.set_setting("referral_commission_percent", "4")
+        storage.register_referral(8103, 8101)                # frozen at 4%
+        self.assertEqual(
+            storage.referral_locked_rates(8101),
+            [{"rate": 4, "count": 1}, {"rate": 10, "count": 1}],
+        )
+
+        # A legacy row with no stored rate falls back to the live setting.
+        with storage.db() as c:
+            c.execute("UPDATE referrals SET rate_percent=NULL WHERE referred_user_id=8102")
+        storage.set_setting("referral_commission_percent", "10")
+        self.assertEqual(
+            storage.referral_locked_rates(8101),
+            [{"rate": 4, "count": 1}, {"rate": 10, "count": 1}],
+        )
+
+        text = ui.referral_text(8101, "zankodebot")
+        self.assertIn("?start=ref_8101", text)
+        self.assertIn("🔒", text)
+
+        oid = storage.create_order(8103, plan)
+        storage.update_status(oid, storage.COMPLETED, completed=True)
+        reward = storage.apply_referral_wallet_rewards(oid)
+        self.assertEqual(reward["rate"], 4)
+        self.assertEqual(reward["commission"], int(plan["price"]) * 4 // 100)
+
     def test_backup_dump_works_on_postgres(self):
         """The admin backup used sqlite3.backup(), which does not exist here."""
         from zankode import services

@@ -2923,15 +2923,25 @@ def referral_wallet_stats(uid: int) -> dict[str, int]:
     }
 
 def referral_locked_rates(uid: int) -> list[dict[str, int]]:
-    """The rates this referrer's invites froze, newest rate groups last."""
+    """The rates this referrer's invites froze, one entry per distinct rate.
+
+    Grouped in Python on purpose: PostgreSQL refuses a bound parameter inside a
+    ``COALESCE(...)`` that appears in ``GROUP BY`` ("column must appear in the
+    GROUP BY clause"), and that failure only shows up on the Postgres backend.
+    """
+    fallback = int(referral_settings()["percent"])
     with db() as c:
         rows = c.execute(
-            "SELECT COALESCE(rate_percent,?) rate,COUNT(*) n FROM referrals "
-            "WHERE referrer_user_id=? GROUP BY COALESCE(rate_percent,?) "
-            "ORDER BY rate",
-            (int(referral_settings()["percent"]), uid, int(referral_settings()["percent"]))
+            "SELECT rate_percent,COUNT(*) n FROM referrals "
+            "WHERE referrer_user_id=? GROUP BY rate_percent",
+            (uid,)
         ).fetchall()
-    return [{"rate": int(r["rate"]), "count": int(r["n"])} for r in rows]
+    groups: dict[int, int] = {}
+    for row in rows:
+        raw = row["rate_percent"]
+        rate = fallback if raw is None else int(raw)
+        groups[rate] = groups.get(rate, 0) + int(row["n"] or 0)
+    return [{"rate": rate, "count": count} for rate, count in sorted(groups.items())]
 
 def _referral_earning_slot(c, referrer_uid: int, referred_uid: int) -> int:
     """1-based position of a referral among its referrer's invites, oldest first."""
