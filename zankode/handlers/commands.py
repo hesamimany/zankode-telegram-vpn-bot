@@ -16,12 +16,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await access_ok(update)
         return
 
+    # A referral counts only at join time: whoever's link a new user first opened
+    # the bot with. A later click by someone who already joined is ignored, so a
+    # user always has exactly one referrer.
+    invited_by = False
+    referrer_id: Optional[int] = None
     if not was_known and context.args:
         arg = context.args[0].strip()
         if arg.startswith("ref_"):
             referrer_id = to_int(arg[4:])
             if referrer_id is not None:
-                register_referral(u.id, referrer_id)
+                invited_by = register_referral(u.id, referrer_id)
 
     if not await access_ok(update):
         return
@@ -41,6 +46,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=main_kb(u.id),
     )
 
+    if invited_by:
+        cfg = referral_settings()
+        note = (
+            "🎁 <b>دعوت ثبت شد</b>\n\n"
+            "با لینک یکی از دوستانت وارد شدی."
+            + (
+                f"\nروی اولین خرید موفق تا <b>{money(cfg['buyer_bonus_cap'])}</b> "
+                "هدیه کیف پول می‌گیری."
+                if cfg["enabled"] else ""
+            )
+        )
+        try:
+            await update.effective_message.reply_text(
+                premium_html(note), parse_mode="HTML"
+            )
+        except TelegramError:
+            pass
+        # Close the loop for the inviter: this click is their progress signal.
+        if referrer_id is not None:
+            await notify_referrer_progress(context, int(referrer_id), joined_now=True)
+
 async def cmd_ref(update: Update, context: ContextTypes.DEFAULT_TYPE):
     upsert_user(update.effective_user)
     if not await access_ok(update):
@@ -52,29 +78,11 @@ async def cmd_ref(update: Update, context: ContextTypes.DEFAULT_TYPE):
         me = await context.bot.get_me()
         bot_username = me.username
 
-    s = referral_wallet_stats(uid)
-    percent = min(100, max(0, to_int(setting("referral_commission_percent", "10")) or 10))
-    buyer_bonus = max(0, to_int(setting("referral_buyer_bonus", "10000")) or 10000)
-    ref_link = f"https://t.me/{bot_username}?start=ref_{uid}"
-
-    msg = (
-        "🎁 <b>دعوت دوستان و شارژ کیف پول</b>\n\n"
-        f"هر رفیقی با لینک تو وارد ربات بشه و خرید موفق انجام بده، "
-        f"<b>{percent}٪ مبلغ خریدش</b> مستقیم به کیف پول تو اضافه می‌شه.\n\n"
-        f"🎉 خود رفیقت هم در اولین خرید موفق <b>{money(buyer_bonus)}</b> هدیه می‌گیره.\n\n"
-        f"👥 دعوت‌شده‌ها: <b>{s['invited']}</b>\n"
-        f"🛒 دوستان خریدار: <b>{s['buyers']}</b>\n"
-        f"💰 درآمد دعوت: <b>{money(s['earned'])}</b>\n\n"
-        "🔗 لینک اختصاصی شما:\n"
-        f"<code>{esc(ref_link)}</code>"
-    )
+    stats = referral_stats(uid)
     await update.effective_message.reply_text(
-        premium_html(msg),
+        premium_html(referral_text(uid, bot_username)),
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup([
-            [user_menu_button("referral", "باز کردن بخش دعوت دوستان", callback_data="u:referral", style="success")],
-            [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")],
-        ]),
+        reply_markup=referral_kb(uid, bot_username, claimable=stats["claimable"]),
     )
 
 async def cmd_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE):

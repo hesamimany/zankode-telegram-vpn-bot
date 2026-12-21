@@ -14,6 +14,43 @@ from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
 from .payments import crypto as crypto_pay
 
+async def notify_referrer_progress(
+    context: ContextTypes.DEFAULT_TYPE,
+    referrer_uid: int,
+    *,
+    joined_now: bool = False,
+) -> None:
+    """Nudge a referrer when their milestone progress moves."""
+    try:
+        stats = referral_stats(int(referrer_uid))
+    except Exception:
+        log.exception("referral progress lookup failed for %s", referrer_uid)
+        return
+    if not stats["enabled"]:
+        return
+
+    head = (
+        "👥 <b>یک دوست با لینک تو عضو شد</b>\n\n"
+        if joined_now else
+        "🏆 <b>وضعیت جایزه مرحله‌ای</b>\n\n"
+    )
+    text = head + referral_milestone_hint(stats)
+    if stats["claimable"]:
+        text += "\n🎉 جایزه این مرحله آماده دریافت است."
+    try:
+        await context.bot.send_message(
+            int(referrer_uid),
+            premium_html(text),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([[
+                user_menu_button(
+                    "referral", "🎁 دعوت دوستان", callback_data="u:referral", style="success"
+                )
+            ]]),
+        )
+    except TelegramError:
+        pass
+
 async def notify_referral_qualified(
     context: ContextTypes.DEFAULT_TYPE,
     referred_uid: int,
@@ -36,20 +73,22 @@ async def notify_referral_qualified(
     if not reward:
         return
 
+    referrer_uid = int(reward["referrer_uid"])
     audit(
-        reward["referrer_uid"],
+        referrer_uid,
         "referral_wallet_commission",
-        f"order={order_id};buyer={reward['referred_uid']};amount={reward['commission']}"
+        f"order={order_id};buyer={reward['referred_uid']};"
+        f"amount={reward['commission']};rate={reward['rate']};capped={reward['capped'] or '-'}"
     )
 
-    try:
-        if reward["commission"] > 0:
+    if int(reward["commission"]) > 0:
+        try:
             await context.bot.send_message(
-                reward["referrer_uid"],
+                referrer_uid,
                 premium_html(
                     "🎉 <b>رفیقت خرید کرد!</b>\n\n"
                     f"💰 <b>{money(reward['commission'])}</b> "
-                    f"({reward['percent']}٪ خرید) به کیف پولت اضافه شد.\n"
+                    f"({reward['rate']}٪ خرید) به کیف پولت اضافه شد.\n"
                     f"💳 موجودی جدید: <b>{money(reward['referrer_balance'])}</b>"
                 ),
                 parse_mode="HTML",
@@ -58,8 +97,22 @@ async def notify_referral_qualified(
                     [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="primary")],
                 ])
             )
-    except TelegramError:
-        pass
+        except TelegramError:
+            pass
+    elif reward["capped"] == "invite_cap":
+        # Tell them once per order why this purchase paid nothing.
+        try:
+            await context.bot.send_message(
+                referrer_uid,
+                premium_html(
+                    "🎫 <b>سقف دعوت‌های پورسانت‌دار پر شده</b>\n\n"
+                    "این خرید دوستت پورسانت نداشت چون تعداد دعوت‌های پورسانت‌دار تو "
+                    "به سقف تعیین‌شده رسیده است."
+                ),
+                parse_mode="HTML",
+            )
+        except TelegramError:
+            pass
 
     if reward["buyer_bonus"] > 0:
         audit(
@@ -83,6 +136,10 @@ async def notify_referral_qualified(
             )
         except TelegramError:
             pass
+
+    # A payout is exactly when milestone progress changes, so tell the referrer.
+    if int(reward["commission"]) > 0:
+        await notify_referrer_progress(context, referrer_uid)
 
 async def check_low_stock(bot, pid: int):
     p = get_plan(pid)

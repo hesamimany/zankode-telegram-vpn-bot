@@ -848,6 +848,45 @@ async def admin_action(update, context, a) -> bool:
         )
         return True
 
+    # ---------------------------- Referral program ----------------------------
+    if name in ("ref_percent", "ref_bonus", "ref_bonus_percent", "ref_max_invites",
+                "ref_milestone_percent", "ref_invites", "ref_buys"):
+        if not m.text:
+            return True
+        value = to_int(m.text)
+        limits = {
+            "ref_percent": (0, 100, "درصد بین ۰ تا ۱۰۰ بفرست."),
+            "ref_bonus": (0, 100_000_000, "مبلغ بین ۰ تا ۱۰۰,۰۰۰,۰۰۰ تومان بفرست."),
+            "ref_bonus_percent": (0, 100, "درصد بین ۰ تا ۱۰۰ بفرست."),
+            "ref_max_invites": (0, 1_000_000, "عدد بین ۰ تا ۱,۰۰۰,۰۰۰ بفرست."),
+            "ref_milestone_percent": (0, 100, "درصد بین ۰ تا ۱۰۰ بفرست."),
+            "ref_invites": (0, 10_000, "عدد بین ۰ تا ۱۰,۰۰۰ بفرست."),
+            "ref_buys": (0, 10_000, "عدد بین ۰ تا ۱۰,۰۰۰ بفرست."),
+        }
+        low, high, error = limits[name]
+        if value is None or value < low or value > high:
+            await m.reply_text(error)
+            return True
+        keys = {
+            "ref_percent": "referral_commission_percent",
+            "ref_bonus": "referral_buyer_bonus",
+            "ref_bonus_percent": "referral_buyer_bonus_percent",
+            "ref_max_invites": "referral_max_invites",
+            "ref_milestone_percent": "referral_milestone_percent",
+            "ref_invites": "referral_milestone_invites",
+            "ref_buys": "referral_milestone_buys",
+        }
+        set_setting(keys[name], str(value))
+        clear_action(aid)
+        audit(aid, name, str(value))
+        await m.reply_text(
+            "✅ ذخیره شد.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🎁 برنامه دعوت", callback_data="a:referral")
+            ]]),
+        )
+        return True
+
     if name == "wheel_prize_add":
         if not m.text: return True
         parts = [x.strip() for x in m.text.split("|")]

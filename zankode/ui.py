@@ -564,6 +564,109 @@ def account_text(tg_user) -> str:
         f"{last_part}"
     )
 
+TX_LABELS = {
+    "topup": "شارژ کیف پول",
+    "purchase": "خرید سرویس",
+    "fast_renew": "تمدید فوری",
+    "admin_adjust": "تنظیم توسط پشتیبانی",
+    "wheel_cost": "هزینه گردونه",
+    "wheel_prize": "جایزه گردونه",
+    "referral_commission": "کمیسیون دعوت",
+    "referral_welcome_bonus": "هدیه اولین خرید",
+    "bonus_code": "کد هدیه",
+}
+
+def tx_label(tx_type: str) -> str:
+    """Persian label for a wallet transaction type.
+
+    The wallet screen is user-facing, so raw machine identifiers
+    (``referral_commission``) never reach it.
+    """
+    key = str(tx_type or "").strip().lower()
+    return TX_LABELS.get(key) or key.replace("_", " ")
+
+def referral_text(uid: int, bot_username: str) -> str:
+    """The one referral screen. ``/ref`` and the ``u:referral`` button both use it."""
+    cfg = referral_settings()
+    wallet = referral_wallet_stats(uid)
+    milestone = referral_stats(uid)
+    frozen = referral_locked_rates(uid)
+
+    if cfg["enabled"]:
+        body = (
+            "هر کسی با لینک اختصاصی تو وارد بشه و خرید موفق انجام بده، "
+            f"<b>{cfg['percent']}٪ مبلغ خریدش</b> به کیف پول تو واریز می‌شه.\n"
+            f"🎉 خودش هم روی اولین خرید موفق تا <b>{money(cfg['buyer_bonus_cap'])}</b> هدیه می‌گیره."
+        )
+        if cfg["buyer_bonus_percent"] < 100:
+            body += f"\n(هدیه برابر {cfg['buyer_bonus_percent']}٪ مبلغ خرید، حداکثر تا سقف بالا)"
+        body += (
+            "\n📌 درصدی که موقع ورود دوستت فعال بوده، برای همان دوست قفل می‌شود؛ "
+            "تغییر درصد فقط روی ورودی‌های جدید اثر دارد."
+        )
+        if frozen:
+            locked = " • ".join(f"{row['rate']}٪ ({row['count']} نفر)" for row in frozen)
+            body += f"\n🔒 درصدهای قفل‌شده‌ی دعوت‌های تو: {locked}"
+        if wallet["max_invites"] > 0:
+            body += (
+                f"\n🎫 پورسانت برای <b>{wallet['earning']}</b> از "
+                f"<b>{wallet['max_invites']}</b> دعوت اول پرداخت می‌شود."
+            )
+    else:
+        body = "⛔ برنامه دعوت فعلاً غیرفعال است؛ کمیسیون و هدیه‌ای پرداخت نمی‌شود."
+
+    milestone_part = ""
+    if milestone["enabled"]:
+        milestone_part = "\n\n🏆 <b>جایزه مرحله‌ای</b>\n" + referral_milestone_hint(milestone)
+        if milestone["claimable"]:
+            milestone_part += "\n🎉 این مرحله آماده دریافت است."
+        elif milestone["rewards"]:
+            milestone_part = (
+                "\n\n🏆 <b>جایزه مرحله‌ای</b>\n"
+                f"تا الان <b>{milestone['rewards']}</b> جایزه گرفته‌ای.\n"
+                + referral_milestone_hint(milestone)
+            )
+
+    return (
+        "🎁 <b>دعوت دوستان، شارژ کیف پول</b>\n\n"
+        f"{body}\n\n"
+        f"👥 دعوت‌شده‌ها: <b>{wallet['invited']}</b>\n"
+        f"🛒 دوستان خریدار: <b>{wallet['buyers']}</b>\n"
+        f"✅ خریدهای پورسانت‌دار: <b>{wallet['orders']}</b>\n"
+        f"💰 درآمد دعوت: <b>{money(wallet['earned'])}</b>\n"
+        f"💳 موجودی کیف پول: <b>{money(wallet_balance(uid))}</b>"
+        f"{milestone_part}\n\n"
+        "🔗 <b>لینک اختصاصی شما:</b>\n"
+        f"<code>{esc(f'https://t.me/{bot_username}?start=ref_{uid}')}</code>"
+    )
+
+def referral_kb(uid: int, bot_username: str, *, claimable: bool = False) -> InlineKeyboardMarkup:
+    """Keyboard that matches referral_text(): share, claim, rewards, wallet."""
+    link = f"https://t.me/{bot_username}?start=ref_{uid}"
+    share_url = (
+        "https://t.me/share/url?url="
+        + quote(link, safe="")
+        + "&text="
+        + quote(
+            f"با لینک من بیا {brand()}؛ اولین خریدت هدیه کیف پول داره، منم پورسانت می‌گیرم 👇",
+            safe=""
+        )
+    )
+    rows = [[InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share_url, style="primary")]]
+    if claimable:
+        rows.append([
+            user_menu_button(
+                "referral", "🎁 دریافت جایزه مرحله",
+                callback_data="u:refclaim", style="success"
+            )
+        ])
+    rows.append([
+        user_menu_button("referral", "🏆 جایزه‌های من", callback_data="u:refrewards", style="primary"),
+        user_menu_button("wallet", "کیف پول", callback_data="u:wallet", style="success"),
+    ])
+    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
 def invoice_text(o) -> str:
     invoice_id = f"ZK-{str(o['purchased_at'] or o['created_at'])[:10].replace('-', '')}-{o['id']}"
     return (
