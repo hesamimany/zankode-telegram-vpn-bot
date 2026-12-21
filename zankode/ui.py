@@ -3,6 +3,7 @@
 
 from .config import *
 from .config import _TelegramInlineKeyboardButton, _premium_icon_for_text, _valid_premium_id
+from .config import _premium_style_for_button
 from .utils import *
 from .storage import *
 from .roles import can_see
@@ -55,6 +56,8 @@ def user_menu_button(
     Only user-side navigation buttons use this.
     Admin buttons remain untouched.
     Supports either a normal Unicode emoji or one exact Premium Custom Emoji per slot.
+    ``style`` is kept for call-site readability but the colour pattern decides:
+    this factory bypasses the global wrapper, so it applies the same resolver.
     """
     meta = USER_MENU_ICON_SLOTS.get(slot)
     fallback_unicode = meta[1] if meta else ""
@@ -74,9 +77,10 @@ def user_menu_button(
         if not custom_id:
             prefix = fallback_unicode
 
-    kwargs: dict[str, Any] = {"callback_data": callback_data}
-    if style:
-        kwargs["style"] = style
+    kwargs: dict[str, Any] = {
+        "callback_data": callback_data,
+        "style": _premium_style_for_button(title, callback_data),
+    }
 
     display = title
     if custom_id:
@@ -116,6 +120,32 @@ def _test_label() -> str:
         return "کانفیگ آماده"
 
 
+def home_text(uid: int, *, intro: str = "") -> str:
+    """The single home header: ``/start`` and the home button both render this.
+
+    Status first, chrome never — no ASCII frame, no greeting sentence, no
+    instruction line. ``intro`` carries the admin welcome text and is only
+    passed for a user who has never seen the bot before.
+    """
+    stats = account_stats(uid) if uid else {"delivered": 0, "pending": 0}
+    balance = wallet_balance(uid) if uid else 0
+    unread = ticket_unread_for_user(uid) if uid else 0
+
+    lines = [
+        f"🛍️ <b>{esc(brand())}</b>",
+        divider(),
+        f"💰 موجودی: <b>{money(balance)}</b>",
+        f"💎 سرویس فعال: <b>{stats['delivered']}</b> · ⏳ در انتظار: <b>{stats['pending']}</b>",
+    ]
+    if unread:
+        lines.append(f"🎫 تیکت باز: <b>{unread}</b>")
+
+    text = "\n".join(lines)
+    if intro:
+        text = f"{text}\n\n{intro}"
+    return text
+
+
 def main_kb(uid: int) -> InlineKeyboardMarkup:
     unread = ticket_unread_for_user(uid) if uid else 0
     support_title = f"پشتیبانی ({unread})" if unread else "پشتیبانی"
@@ -136,6 +166,14 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
         [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
         [user_menu_button("test", f"اکانت تست ({_test_label()})", callback_data="u:test", style="primary")],
     ]
+
+    # Only offered when the owner has switched the wheel on; a disabled feature
+    # must not sit in the menu as a dead button.
+    if setting_on("wheel_enabled"):
+        rows.insert(
+            5,
+            [user_menu_button("wheel", "گردونه شانس", callback_data="u:wheel", style="primary")],
+        )
 
     # Admin panel remains visually/structurally unchanged.
     if is_admin(uid):
@@ -246,6 +284,9 @@ def admin_more_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("🛡 مدیران", callback_data="a:admins"),
+            InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel"),
+        ],
+        [
             InlineKeyboardButton("🔙 پنل اصلی", callback_data="a:panel"),
         ],
     ]

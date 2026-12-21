@@ -4,6 +4,7 @@
 from .config import *
 from .utils import *
 from . import db as _dbmod
+from . import wheel as wheelmod
 from .db import (Row, connect, is_postgres, INTEGRITY_ERRORS,
                  DATABASE_ERRORS, SYNC_SEQUENCES_SQL)
 
@@ -210,7 +211,10 @@ def init_db():
             max_uses INTEGER NOT NULL DEFAULT 0,
             used_count INTEGER NOT NULL DEFAULT 0,
             is_active INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            expires_at TEXT,
+            min_amount INTEGER NOT NULL DEFAULT 0,
+            max_discount INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS coupon_uses(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -220,6 +224,16 @@ def init_db():
             created_at TEXT NOT NULL,
             UNIQUE(coupon_id,user_id),
             FOREIGN KEY(coupon_id) REFERENCES coupons(id) ON DELETE CASCADE
+        );
+        CREATE TABLE IF NOT EXISTS wheel_spins(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            sector INTEGER NOT NULL,
+            prize_label TEXT NOT NULL,
+            prize_kind TEXT NOT NULL,
+            prize_value INTEGER NOT NULL DEFAULT 0,
+            cost INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS orders(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -562,6 +576,19 @@ def init_db():
         ensure_column(c, "orders", "crypto_network", "TEXT NOT NULL DEFAULT 'mainnet'")
         ensure_column(c, "orders", "crypto_status", "TEXT")
         ensure_column(c, "orders", "crypto_settled_at", "TEXT")
+        # Coupon/bonus-code limits that did not exist in the first schema.
+        # expires_at keeps a promo code from paying forever; min_amount and
+        # max_discount stop a percentage code from zeroing a whole order.
+        ensure_column(c, "coupons", "expires_at", "TEXT")
+        ensure_column(c, "coupons", "min_amount", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(c, "coupons", "max_discount", "INTEGER NOT NULL DEFAULT 0")
+        # A code issued to one person (referral reward, wheel prize). Empty for
+        # the public codes anybody can use.
+        ensure_column(c, "coupons", "owner_user_id", "INTEGER")
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_wheel_spins_user "
+            "ON wheel_spins(user_id,created_at)"
+        )
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_expiry ON orders(status,expires_at)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_service_root ON orders(service_root_order_id,status)")
         c.execute("CREATE INDEX IF NOT EXISTS idx_orders_service_owner ON orders(service_owner_user_id,status,expires_at)")
@@ -3574,6 +3601,236 @@ def coupon_by_code(code: str):
             "SELECT * FROM coupons WHERE code=? COLLATE NOCASE", (code.strip(),)
         ).fetchone()
 
+# Coupon kinds. ``wallet`` is a bonus code: it credits the wallet and is never
+# applied to an order, so the order flow must refuse it and vice versa.
+KIND_PERCENT = "percent"
+KIND_FIXED = "fixed"
+KIND_WALLET = "wallet"
+COUPON_KINDS = (KIND_PERCENT, KIND_FIXED, KIND_WALLET)
+
+COUPON_KIND_LABELS = {
+    KIND_PERCENT: "درصدی",
+    KIND_FIXED: "مبلغ ثابت",
+    KIND_WALLET: "هدیه نقدی (کیف پول)",
+}
+
+# A wallet code without a use cap would be an unlimited money printer, and a
+# single redemption above this ceiling is an accounting incident, not a promo.
+WALLET_CODE_MIN = 1_000
+WALLET_CODE_MAX = 5_000_000
+
+
+def _coupon_field(row, key: str, default=0):
+    """Read a later-added coupon column without breaking older row shapes."""
+    try:
+        value = row[key]
+    except (IndexError, KeyError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def coupon_expiry_from_days(days: int) -> str:
+    """``expires_at`` for a code that lives ``days`` days; ``""`` means forever."""
+    if not days or int(days) <= 0:
+        return ""
+    return db_dt(iran_now() + timedelta(days=int(days)))
+
+
+def coupon_limits(cp) -> dict[str, Any]:
+    """Later-added limits, safe to read on rows created before they existed."""
+    return {
+        "expires_at": str(_coupon_field(cp, "expires_at", "") or ""),
+        "min_amount": int(_coupon_field(cp, "min_amount", 0) or 0),
+        "max_discount": int(_coupon_field(cp, "max_discount", 0) or 0),
+    }
+
+
+def coupon_expired(cp) -> bool:
+    expires_at = str(_coupon_field(cp, "expires_at", "") or "")
+    return bool(expires_at) and expires_at <= now()
+
+
+def coupon_remaining(cp) -> Optional[int]:
+    """Uses left, or ``None`` when the code has no cap."""
+    max_uses = int(cp["max_uses"] or 0)
+    if max_uses <= 0:
+        return None
+    return max(0, max_uses - int(cp["used_count"] or 0))
+
+
+def coupon_value_label(cp) -> str:
+    kind = str(cp["kind"] or "")
+    if kind == KIND_PERCENT:
+        return f"{int(cp['value'])}%"
+    return money(int(cp["value"]))
+
+
+def create_coupon(
+    code: str,
+    kind: str,
+    value: int,
+    max_uses: int,
+    *,
+    expires_at: str = "",
+    min_amount: int = 0,
+    max_discount: int = 0,
+    owner_user_id: int = 0,
+) -> tuple[bool, str]:
+    """Create a coupon/bonus code with the limits its kind actually needs.
+
+    Every rule lives here so the legacy pipe form and the guided admin flow
+    cannot create a code that the redemption path would have to reject.
+    """
+    code = (code or "").strip().upper().replace(" ", "")
+    if not re.fullmatch(r"[A-Z0-9_-]{2,30}", code):
+        return False, "کد باید ۲ تا ۳۰ کاراکتر انگلیسی/عدد باشد."
+    if kind not in COUPON_KINDS:
+        return False, "نوع کد نامعتبر است."
+
+    value = int(value or 0)
+    max_uses = int(max_uses or 0)
+    min_amount = max(0, int(min_amount or 0))
+    max_discount = max(0, int(max_discount or 0))
+
+    if kind == KIND_PERCENT:
+        if not (0 < value <= 100):
+            return False, "درصد باید بین ۱ تا ۱۰۰ باشد."
+    elif kind == KIND_WALLET:
+        if not (WALLET_CODE_MIN <= value <= WALLET_CODE_MAX):
+            return False, (
+                f"مبلغ هدیه باید بین {money(WALLET_CODE_MIN)} و {money(WALLET_CODE_MAX)} باشد."
+            )
+        if max_uses <= 0:
+            return False, "کد هدیه نقدی باید سقف استفاده داشته باشد (حداقل ۱)."
+    else:  # KIND_FIXED
+        if value <= 0:
+            return False, "مبلغ کد باید بزرگ‌تر از صفر باشد."
+
+    try:
+        with db() as c:
+            c.execute(
+                "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
+                "created_at,expires_at,min_amount,max_discount,owner_user_id) "
+                "VALUES(?,?,?,?,0,1,?,?,?,?,?)",
+                (code, kind, value, max_uses, now(), expires_at or None,
+                 min_amount, max_discount, int(owner_user_id) or None),
+            )
+    except INTEGRITY_ERRORS:
+        return False, "این کد قبلاً ساخته شده است."
+    return True, code
+
+
+def coupons_overview(limit: int = 30, offset: int = 0) -> list:
+    """Coupons with the numbers an admin actually needs to judge a code."""
+    with db() as c:
+        return c.execute(
+            "SELECT cp.*, "
+            "COALESCE((SELECT SUM(o.discount_amount) FROM orders o "
+            "          WHERE o.coupon_code=cp.code COLLATE NOCASE),0) AS discount_total, "
+            "COALESCE((SELECT COUNT(*) FROM coupon_uses cu WHERE cu.coupon_id=cp.id),0) AS redemptions "
+            "FROM coupons cp ORDER BY cp.id DESC LIMIT ? OFFSET ?",
+            (max(1, int(limit)), max(0, int(offset))),
+        ).fetchall()
+
+
+def redeem_bonus_code(uid: int, code: str) -> tuple[bool, str]:
+    """Spend a wallet (bonus) code: credit the wallet exactly once.
+
+    The wallet write happens on this transaction's own connection on purpose:
+    ``change_wallet`` opens its own connection and ``BEGIN IMMEDIATE``, which
+    would nest and see a stale balance.
+    """
+    code = (code or "").strip()
+    if not code:
+        return False, "کد را بفرست."
+
+    c = db()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+
+        cp = c.execute(
+            "SELECT * FROM coupons WHERE code=? COLLATE NOCASE", (code,)
+        ).fetchone()
+        if not cp or not int(cp["is_active"]):
+            c.rollback()
+            return False, "کد معتبر نیست."
+        if str(cp["kind"]) != KIND_WALLET:
+            c.rollback()
+            return False, "این کد کد تخفیف سفارش است؛ در صفحه سفارش ثبتش کن."
+        if coupon_expired(cp):
+            c.rollback()
+            return False, "این کد منقضی شده است."
+        remaining = coupon_remaining(cp)
+        if remaining is not None and remaining <= 0:
+            c.rollback()
+            return False, "ظرفیت این کد تمام شده است."
+
+        rr = c.execute(
+            "SELECT * FROM referral_rewards WHERE coupon_code=? COLLATE NOCASE",
+            (cp["code"],),
+        ).fetchone()
+        owner = int(_coupon_field(cp, "owner_user_id", 0) or 0)
+        if owner and owner != int(uid):
+            c.rollback()
+            return False, "این کد برای حساب شما صادر نشده است."
+        if rr and int(rr["owner_user_id"]) != int(uid):
+            c.rollback()
+            return False, "این کد برای حساب شما صادر نشده است."
+        if rr and rr["used_at"]:
+            c.rollback()
+            return False, "این کد قبلاً استفاده شده است."
+
+        previous = c.execute(
+            "SELECT 1 FROM coupon_uses WHERE coupon_id=? AND user_id=?",
+            (cp["id"], uid),
+        ).fetchone()
+        if previous:
+            c.rollback()
+            return False, "قبلاً از این کد استفاده کردی."
+
+        row = c.execute(
+            "SELECT wallet_balance FROM users WHERE user_id=?", (uid,)
+        ).fetchone()
+        if not row:
+            c.rollback()
+            return False, "حساب کاربری پیدا نشد."
+
+        amount = int(cp["value"])
+        new_balance = int(row["wallet_balance"] or 0) + amount
+        c.execute("UPDATE users SET wallet_balance=? WHERE user_id=?", (new_balance, uid))
+        c.execute(
+            "INSERT INTO wallet_transactions(user_id,amount,tx_type,reference_type,"
+            "reference_id,note,created_at) VALUES(?,?,?,?,?,?,?)",
+            (uid, amount, "bonus_code", "coupon", int(cp["id"]),
+             f"کد هدیه {cp['code']}", now()),
+        )
+        # order_id 0 marks a redemption that has no order behind it.
+        c.execute(
+            "INSERT INTO coupon_uses(coupon_id,user_id,order_id,created_at) VALUES(?,?,0,?)",
+            (cp["id"], uid, now()),
+        )
+        c.execute(
+            "UPDATE coupons SET used_count=used_count+1 WHERE id=?", (cp["id"],)
+        )
+        if rr:
+            c.execute(
+                "UPDATE referral_rewards SET used_at=? "
+                "WHERE coupon_code=? COLLATE NOCASE AND used_at IS NULL",
+                (now(), cp["code"]),
+            )
+        c.commit()
+        return True, f"{money(amount)} به کیف پول شما اضافه شد."
+
+    except INTEGRITY_ERRORS:
+        c.rollback()
+        return False, "این کد همین حالا استفاده شد؛ دوباره تلاش کن."
+    except Exception:
+        c.rollback()
+        log.exception("bonus code redeem failed uid=%s code=%s", uid, code[:30])
+        return False, "خطای موقت در ثبت کد؛ دوباره تلاش کن."
+    finally:
+        c.close()
+
 def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
     code = code.strip()
     c = db()
@@ -3598,11 +3855,21 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
         if not cp or not cp["is_active"]:
             c.rollback()
             return False, "کد تخفیف معتبر نیست."
+        if str(cp["kind"]) == KIND_WALLET:
+            c.rollback()
+            return False, "این کد هدیه نقدی است؛ از کیف پول ثبتش کن."
+        if coupon_expired(cp):
+            c.rollback()
+            return False, "این کد تخفیف منقضی شده است."
 
         rr = c.execute(
             "SELECT * FROM referral_rewards WHERE coupon_code=? COLLATE NOCASE",
             (cp["code"],)
         ).fetchone()
+        owner = int(_coupon_field(cp, "owner_user_id", 0) or 0)
+        if owner and owner != int(uid):
+            c.rollback()
+            return False, "این کد برای حساب شما صادر نشده است."
         if rr and int(rr["owner_user_id"]) != int(uid):
             c.rollback()
             return False, "این کد جایزه شخصی است و برای حساب شما صادر نشده."
@@ -3623,9 +3890,17 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
             return False, "قبلاً از این کد استفاده کردی."
 
         base = int(order["base_amount"])
-        if cp["kind"] == "percent":
+        min_amount = int(_coupon_field(cp, "min_amount", 0) or 0)
+        if min_amount and base < min_amount:
+            c.rollback()
+            return False, f"این کد برای سفارش‌های بالای {money(min_amount)} است."
+
+        if cp["kind"] == KIND_PERCENT:
             discount = int(base * min(max(int(cp["value"]), 0), 100) / 100)
-        elif cp["kind"] == "fixed":
+            cap = int(_coupon_field(cp, "max_discount", 0) or 0)
+            if cap:
+                discount = min(discount, cap)
+        elif cp["kind"] == KIND_FIXED:
             discount = min(max(int(cp["value"]), 0), base)
         else:
             c.rollback()
@@ -3671,3 +3946,167 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
     finally:
         c.close()
 
+
+# ============================ Wheel of fortune ============================
+# Every spin is one transaction: entry fee out of the wallet, draw, prize in,
+# and a wheel_spins row so the result can be audited like any other payout.
+
+def wheel_settings() -> dict[str, Any]:
+    """Current wheel configuration, with prizes already validated."""
+    return {
+        "enabled": setting_on("wheel_enabled"),
+        "cost": max(0, to_int(setting("wheel_cost", "0")) or 0),
+        "cooldown_hours": max(0, to_int(setting("wheel_cooldown_hours", "24")) or 0),
+        "prizes": wheelmod.normalize_prizes(setting("wheel_prizes", "")),
+    }
+
+
+def wheel_set_prizes(prizes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Persist a validated prize table; returns what was actually stored."""
+    clean = wheelmod.normalize_prizes(prizes)
+    set_setting("wheel_prizes", wheelmod.dump_prizes(clean))
+    return clean
+
+
+def wheel_last_spin(uid: int):
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM wheel_spins WHERE user_id=? ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+
+
+def _wait_label(seconds: int) -> str:
+    seconds = max(0, int(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes = rest // 60
+    if hours:
+        return f"{hours} ساعت و {minutes} دقیقه"
+    if minutes:
+        return f"{minutes} دقیقه"
+    return "کمتر از یک دقیقه"
+
+
+def human_wait(seconds: int) -> str:
+    """Short Persian label for a remaining wait, used in user-facing text."""
+    return _wait_label(seconds)
+
+
+def wheel_cooldown_remaining(uid: int, cooldown_hours: Optional[int] = None) -> int:
+    """Seconds until this user may spin again (0 when ready)."""
+    hours = wheel_settings()["cooldown_hours"] if cooldown_hours is None else int(cooldown_hours)
+    if hours <= 0:
+        return 0
+    last = wheel_last_spin(uid)
+    if not last:
+        return 0
+    last_dt = parse_db_dt(str(last["created_at"]))
+    if not last_dt:
+        return 0
+    delta = (last_dt + timedelta(hours=hours) - iran_now()).total_seconds()
+    return max(0, int(delta))
+
+
+def spin_wheel(uid: int) -> tuple[bool, str, dict[str, Any]]:
+    """Run one spin. Returns (ok, error_message, result_payload)."""
+    cfg = wheel_settings()
+    if not cfg["enabled"]:
+        return False, "گردونه شانس فعلاً غیرفعال است.", {}
+
+    prizes = cfg["prizes"]
+    cost = int(cfg["cost"])
+    wait = wheel_cooldown_remaining(uid, cfg["cooldown_hours"])
+    if wait > 0:
+        return False, f"تا چرخش بعدی {_wait_label(wait)} مانده.", {"wait": wait}
+
+    c = db()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute(
+            "SELECT wallet_balance FROM users WHERE user_id=?", (uid,)
+        ).fetchone()
+        if not row:
+            c.rollback()
+            return False, "حساب کاربری پیدا نشد.", {}
+
+        balance = int(row["wallet_balance"] or 0)
+        if cost > balance:
+            c.rollback()
+            return False, f"برای چرخش {money(cost)} موجودی کیف پول لازم است.", {}
+
+        stamp = now()
+        if cost:
+            balance -= cost
+            c.execute("UPDATE users SET wallet_balance=? WHERE user_id=?", (balance, uid))
+            c.execute(
+                "INSERT INTO wallet_transactions(user_id,amount,tx_type,reference_type,"
+                "reference_id,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uid, -cost, "wheel_cost", "wheel", None, "هزینه چرخش گردونه", stamp),
+            )
+
+        sector = wheelmod.pick_prize(prizes)
+        prize = prizes[sector]
+        coupon_code = ""
+        if prize["kind"] == wheelmod.PRIZE_KIND_WALLET:
+            balance += int(prize["value"])
+            c.execute("UPDATE users SET wallet_balance=? WHERE user_id=?", (balance, uid))
+            c.execute(
+                "INSERT INTO wallet_transactions(user_id,amount,tx_type,reference_type,"
+                "reference_id,note,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uid, int(prize["value"]), "wheel_prize", "wheel", None,
+                 f"جایزه گردونه: {prize['label']}", stamp),
+            )
+        elif prize["kind"] == wheelmod.PRIZE_KIND_COUPON:
+            # A personal code: owner-bound, one use, seven days to spend.
+            coupon_code = f"WHEEL-{secrets.token_hex(3).upper()}"
+            c.execute(
+                "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
+                "created_at,expires_at,min_amount,max_discount,owner_user_id) "
+                "VALUES(?,?,?,?,0,1,?,?,0,0,?)",
+                (coupon_code, KIND_PERCENT, int(prize["value"]), 1, stamp,
+                 coupon_expiry_from_days(7), int(uid)),
+            )
+
+        c.execute(
+            "INSERT INTO wheel_spins(user_id,sector,prize_label,prize_kind,prize_value,"
+            "cost,created_at) VALUES(?,?,?,?,?,?,?)",
+            (uid, sector, str(prize["label"])[:40], str(prize["kind"]),
+             int(prize["value"]), cost, stamp),
+        )
+        c.commit()
+        return True, "", {
+            "prize": prize,
+            "sector": sector,
+            "prizes": prizes,
+            "coupon_code": coupon_code,
+            "balance": balance,
+            "cost": cost,
+        }
+
+    except INTEGRITY_ERRORS:
+        c.rollback()
+        return False, "چرخش ثبت نشد؛ دوباره تلاش کن.", {}
+    except Exception:
+        c.rollback()
+        log.exception("wheel spin failed uid=%s", uid)
+        return False, "خطای موقت در چرخش گردونه؛ دوباره تلاش کن.", {}
+    finally:
+        c.close()
+
+
+def wheel_stats() -> dict[str, Any]:
+    """Owner-facing numbers: how many spins, and what they have paid out."""
+    with db() as c:
+        row = c.execute(
+            "SELECT COUNT(*) AS spins, "
+            "COALESCE(SUM(CASE WHEN prize_kind='wallet' THEN prize_value ELSE 0 END),0) AS paid, "
+            "COALESCE(SUM(cost),0) AS charged, "
+            "COUNT(DISTINCT user_id) AS players "
+            "FROM wheel_spins"
+        ).fetchone()
+    return {
+        "spins": int(row["spins"] or 0),
+        "paid": int(row["paid"] or 0),
+        "charged": int(row["charged"] or 0),
+        "players": int(row["players"] or 0),
+    }

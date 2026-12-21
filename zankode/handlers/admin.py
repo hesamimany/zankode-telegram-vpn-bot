@@ -16,6 +16,7 @@ from .xuiactions import (
     email_for, render_client_detail, render_clients_list,
 )
 from ..xuimanage import reset_client_traffic, set_client_enabled
+from .. import wheel as wheelmod
 from ..payments import crypto as crypto_pay
 from ..payments.cards import (
     activate_card, delete_card, ensure_legacy_card, get_card,
@@ -941,19 +942,50 @@ async def admin_callback(q, context, data: str):
         await render_stock_plan(q, pid)
         return
 
-    if data == "a:coupons":
-        await render_coupons(q)
+    if data == "a:coupons" or data.startswith("a:coupons:"):
+        page = to_int(data.rsplit(":", 1)[1]) if data.startswith("a:coupons:") else 0
+        await render_coupons(q, page or 0)
         return
 
     if data == "a:cadd":
+        await edit(
+            q,
+            "🎟 <b>ساخت کد</b>\n\nنوع کد را انتخاب کن؛ بقیه‌ی مراحل قدم‌به‌قدم پرسیده می‌شود.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("📉 درصدی", callback_data="a:cnew:percent")],
+                [InlineKeyboardButton("💵 مبلغ ثابت تخفیف", callback_data="a:cnew:fixed")],
+                [InlineKeyboardButton("💰 هدیه نقدی (کیف پول)", callback_data="a:cnew:wallet")],
+                [InlineKeyboardButton("⌨️ فرم سریع متنی", callback_data="a:cquick")],
+                [InlineKeyboardButton("🔙 کدها", callback_data="a:coupons")],
+            ]),
+        )
+        return
+
+    if data.startswith("a:cnew:"):
+        kind = data.rsplit(":", 1)[1]
+        if kind not in COUPON_KINDS:
+            return
+        set_action(aid, "coupon_step", f"{kind}|code||||")
+        await edit(
+            q,
+            f"🎟 <b>کد جدید — {COUPON_KIND_LABELS.get(kind, kind)}</b>\n\n"
+            "کد را بفرست (۲ تا ۳۰ کاراکتر انگلیسی/عدد).\n"
+            "مثال: <code>GIFT50</code>",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 انصراف", callback_data="a:coupons")]]),
+        )
+        return
+
+    if data == "a:cquick":
         set_action(aid, "coupon_add")
         await context.bot.send_message(
             aid,
             "🎟 فرمت ساخت کد:\n"
             "<code>CODE | percent | 20 | 100</code>\n"
-            "یا\n<code>OFF50 | fixed | 50000 | 20</code>\n"
-            "عدد آخر سقف استفاده است؛ 0 یعنی نامحدود.",
-            parse_mode="HTML"
+            "<code>OFF50 | fixed | 50000 | 20</code>\n"
+            "<code>GIFT50 | wallet | 50000 | 100</code>\n\n"
+            "فیلدهای اختیاری: <code>| days | min_amount | max_discount</code>\n"
+            "عدد چهارم سقف استفاده است (۰ = نامحدود؛ برای کد هدیه اجباری ≥۱).",
+            parse_mode="HTML",
         )
         return
 
@@ -961,12 +993,41 @@ async def admin_callback(q, context, data: str):
         cid = int(data.rsplit(":",1)[1])
         with db() as c: cp = c.execute("SELECT * FROM coupons WHERE id=?", (cid,)).fetchone()
         if not cp: return
-        val = f"{cp['value']}%" if cp["kind"] == "percent" else money(cp["value"])
+        val = coupon_value_label(cp)
+        remaining = coupon_remaining(cp)
+        remaining_txt = "∞" if remaining is None else str(remaining)
+        with db() as c:
+            stats = c.execute(
+                "SELECT COALESCE(SUM(o.discount_amount),0) AS discount_total, "
+                "COALESCE((SELECT COUNT(*) FROM coupon_uses cu WHERE cu.coupon_id=?),0) AS redemptions "
+                "FROM orders o WHERE o.coupon_code=? COLLATE NOCASE",
+                (cid, cp["code"]),
+            ).fetchone()
+        limits = coupon_limits(cp)
+        expires_at = limits["expires_at"]
+        min_amount = limits["min_amount"]
+        max_discount = limits["max_discount"]
+        lines = [
+            f"🎟 <b>{esc(cp['code'])}</b>",
+            "",
+            f"نوع: {COUPON_KIND_LABELS.get(str(cp['kind']), cp['kind'])} • مقدار: <b>{val}</b>",
+            f"استفاده: {cp['used_count']} / {'∞' if remaining is None else cp['max_uses']}"
+            f" • مانده: <b>{remaining_txt}</b>",
+            f"وضعیت: {'فعال ✅' if cp['is_active'] else 'غیرفعال ⛔'}",
+            f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>",
+        ]
+        if min_amount:
+            lines.append(f"حداقل سفارش: <b>{money(min_amount)}</b>")
+        if max_discount:
+            lines.append(f"سقف تخفیف: <b>{money(max_discount)}</b>")
+        lines.append(
+            f"مصرف‌شده: <b>{int(stats['redemptions'])}</b> بار"
+            + (f" • ارزش تخفیف: <b>{money(int(stats['discount_total']))}</b>"
+               if int(stats["discount_total"]) else "")
+        )
         await edit(
             q,
-            f"🎟 <b>{esc(cp['code'])}</b>\n\n"
-            f"مقدار: {val}\nاستفاده: {cp['used_count']} / {'∞' if cp['max_uses']==0 else cp['max_uses']}\n"
-            f"وضعیت: {'فعال ✅' if cp['is_active'] else 'غیرفعال ⛔'}",
+            "\n".join(lines),
             InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton("🔁 فعال/غیرفعال", callback_data=f"a:ctoggle:{cid}"),
@@ -990,6 +1051,75 @@ async def admin_callback(q, context, data: str):
         with db() as c: c.execute("DELETE FROM coupons WHERE id=?", (cid,))
         audit(aid, "coupon_delete", str(cid))
         await render_coupons(q)
+        return
+
+    # ---------------------------- Wheel of fortune ----------------------------
+    if data == "a:wheel":
+        await render_wheel_admin(q)
+        return
+
+    if data == "a:wtoggle":
+        new_state = "0" if setting_on("wheel_enabled") else "1"
+        set_setting("wheel_enabled", new_state)
+        audit(aid, "wheel_toggle", new_state)
+        await render_wheel_admin(q)
+        return
+
+    if data.startswith("a:wset:"):
+        key = data.rsplit(":", 1)[1]
+        if key == "cost":
+            set_action(aid, "wheel_cost")
+            await edit(
+                q,
+                "💵 هزینه هر چرخش را به تومان بفرست.\n"
+                "۰ یعنی چرخش رایگان.\nمثال: <code>5000</code>",
+                InlineKeyboardMarkup([[InlineKeyboardButton("🔙 گردونه", callback_data="a:wheel")]]),
+            )
+        elif key == "cooldown":
+            set_action(aid, "wheel_cooldown")
+            await edit(
+                q,
+                "⏱ فاصله بین دو چرخش را به ساعت بفرست.\n"
+                "۰ یعنی بدون محدودیت.\nمثال: <code>24</code>",
+                InlineKeyboardMarkup([[InlineKeyboardButton("🔙 گردونه", callback_data="a:wheel")]]),
+            )
+        return
+
+    if data == "a:wprizes":
+        await render_wheel_prizes(q)
+        return
+
+    if data == "a:wprizeadd":
+        set_action(aid, "wheel_prize_add")
+        await edit(
+            q,
+            "➕ یک سکتور در یک خط بفرست:\n"
+            "<code>برچسب | wallet/coupon/none | مقدار | وزن</code>\n"
+            "مثال: <code>۱۰ هزار تومان | wallet | 10000 | 20</code>\n"
+            "مثال کد تخفیف: <code>تخفیف ۲۰٪ | coupon | 20 | 8</code>",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 سکتورها", callback_data="a:wprizes")]]),
+        )
+        return
+
+    if data.startswith("a:wprizedel:"):
+        index = to_int(data.rsplit(":", 1)[1])
+        prizes = wheel_settings()["prizes"]
+        if index is None or not (0 <= index < len(prizes)):
+            await answer(q, "سکتور پیدا نشد.", True)
+            return
+        remaining = [p for i, p in enumerate(prizes) if i != index]
+        if len(remaining) < wheelmod.MIN_SECTORS:
+            await answer(q, "حداقل دو سکتور باید بماند.", True)
+            return
+        wheel_set_prizes(remaining)
+        audit(aid, "wheel_prize_del", str(index))
+        await render_wheel_prizes(q)
+        return
+
+    if data == "a:wreset":
+        wheel_set_prizes([dict(p) for p in wheelmod.DEFAULT_PRIZES])
+        audit(aid, "wheel_prize_reset", "")
+        await render_wheel_admin(q)
         return
 
     if data == "a:users":

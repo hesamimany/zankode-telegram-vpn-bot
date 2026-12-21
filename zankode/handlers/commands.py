@@ -26,12 +26,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await access_ok(update):
         return
 
-    msg = (
-        f"╭━━━ 🛍️ به {esc(setting('shop_name'))} خوش آمدید ━━━╮\n"
-        f"سلام <b>{esc(u.first_name)}</b> گرامی 👋 خوشحالیم در خدمتتون هستیم.\n\n"
-        f"{esc(setting('welcome_text'))}\n\n"
-        "جهت شروع کار می‌توانید از منوی زیر استفاده کنید 👇"
-    )
+    # One header for the whole home screen (see ui.home_text): status first,
+    # chrome never. The admin welcome paragraph is a first-visit-only intro.
+    intro = ""
+    if not was_known:
+        intro = (
+            f"👋 {esc(u.first_name)} عزیز، خوش آمدی.\n\n"
+            f"{esc(setting('welcome_text'))}"
+        )
+    msg = home_text(u.id, intro=intro)
     await update.effective_message.reply_text(
         premium_html(msg),
         parse_mode="HTML",
