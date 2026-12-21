@@ -3,11 +3,49 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+from telegram import Bot
 from telegram.error import TelegramError
 
 from zankode import config as zconfig
-from zankode import services, storage
+from zankode import notify, services, storage
+
+
+class NotifyTargetTest(unittest.IsolatedAsyncioTestCase):
+    """A background job only has the Bot, and PTB's ``Bot.bot`` is a User."""
+
+    class _RecordingBot(Bot):
+        def __init__(self):
+            super().__init__("123456789:AAHfakefakefakefakefakefakefakefakefak")
+            # PTB blocks instance attributes; bypass its __setattr__ guard.
+            object.__setattr__(self, "sent", [])
+
+        async def send_message(self, chat_id, text=None, **kwargs):
+            self.sent.append((chat_id, text, kwargs))
+            return object()
+
+    def test_bot_of_returns_the_bot_itself(self):
+        bot = self._RecordingBot()
+        self.assertIs(notify.bot_of(bot), bot)
+        self.assertIs(notify.bot_of(SimpleNamespace(bot=bot)), bot)
+
+    async def test_notify_admins_accepts_a_bare_bot(self):
+        bot = self._RecordingBot()
+        with mock.patch.object(notify, "admin_ids_with", return_value=[900]):
+            sent = await notify.notify_admins(bot, "tickets.reply", "hello")
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(bot.sent[0][0], 900)
+        self.assertEqual(bot.sent[0][2].get("parse_mode"), "HTML")
+
+    async def test_notify_admins_still_accepts_a_context(self):
+        bot = self._RecordingBot()
+        with mock.patch.object(notify, "admin_ids_with", return_value=[900]):
+            sent = await notify.notify_admins(SimpleNamespace(bot=bot), "tickets.reply", "hi")
+
+        self.assertEqual(sent, 1)
+        self.assertEqual(bot.sent[0][0], 900)
 
 
 class _FakeBot:

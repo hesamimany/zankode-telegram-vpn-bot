@@ -8,7 +8,7 @@ from .utils import *
 from .db import DATABASE_ERRORS
 from .storage import *
 from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_TICKETS, CAP_WALLETS
-from .notify import notify_admins, notify_admins_photo
+from .notify import bot_of, notify_admins, notify_admins_photo
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
@@ -371,7 +371,7 @@ async def send_ticket_reply(
         return False
     if not copy_from and not str(text or "").strip():
         return False
-    bot = getattr(context, "bot", context)
+    bot = bot_of(context)
     uid = int(t["user_id"])
     try:
         await bot.send_message(

@@ -12,14 +12,24 @@ from __future__ import annotations
 
 from typing import Optional
 
+from telegram import Bot
 from telegram.error import TelegramError
 
 from .config import premium_html
 from .roles import admin_ids_with
 
-def _bot_of(context_or_bot):
-    """Accept a PTB context or a bare Bot; background jobs only have the Bot."""
+def bot_of(context_or_bot):
+    """Accept a PTB context or a bare Bot; background jobs only have the Bot.
+
+    ``getattr(x, "bot", x)`` is not enough: PTB 22 exposes ``Bot.bot`` as the
+    bot's own ``User``, so a bare Bot came back as a User and every
+    ``send_message`` raised "got multiple values for argument 'parse_mode'".
+    """
+    if isinstance(context_or_bot, Bot):
+        return context_or_bot
     return getattr(context_or_bot, "bot", context_or_bot)
+
+_bot_of = bot_of        # kept for the existing private call sites
 
 async def notify_admins(
     context,
