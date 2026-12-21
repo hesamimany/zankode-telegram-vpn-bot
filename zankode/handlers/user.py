@@ -4,7 +4,7 @@
 from ..config import *
 from ..utils import *
 from ..storage import *
-from ..roles import CAP_PANEL
+from ..roles import CAP_PANEL, CAP_TICKETS
 from ..notify import notify_admins
 from ..ui import *
 from ..services import *
@@ -1087,16 +1087,180 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:support":
-        tid = create_ticket(uid)
+        clear_action(uid)
+        t = open_ticket_for_user(uid)
+        if t:
+            tid = int(t["id"])
+            unread = ticket_unread_for_user(uid)
+            head = (
+                f"🎫 <b>پشتیبانی {esc(brand())}</b>\n\n"
+                f"تیکت باز شما: <b>#{tid}</b> • {ticket_category_text(t)}\n"
+                f"📌 وضعیت: {ticket_status_text(t)}"
+            )
+            if unread:
+                head += f"\n📨 {unread} پاسخ خوانده‌نشده دارید."
+            await edit(q, head + "\n\nگفتگو را ببینید یا ادامه دهید:", support_hub_kb(t, unread))
+        else:
+            await edit(
+                q,
+                "🎫 <b>پشتیبانی</b>\n\n"
+                "موضوع تیکت را انتخاب کن تا سریع‌تر به تیم مربوط برسد:",
+                ticket_category_kb(),
+            )
+        return
+
+    if data.startswith("u:tnew:"):
+        cat = data.rsplit(":", 1)[1]
+        tid = create_ticket(uid, cat)
+        set_action(uid, "support", str(tid))
+        t = get_ticket(tid)
+        await edit(
+            q,
+            f"🎫 <b>تیکت #{tid}</b> • {ticket_category_text(t)}\n\n"
+            "پیام، سوال یا درخواستت را همین‌جا بفرست؛ متن و عکس پذیرفته می‌شود.\n"
+            "هر پیام بعدی هم به همین گفتگو اضافه می‌شود.",
+            InlineKeyboardMarkup([
+                [user_button("❌ انصراف", callback_data="u:cancel", style="danger")],
+                [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger",
+                             icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
+            ]),
+        )
+        return
+
+    if data.startswith("u:ticket:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        tid = int(t["id"])
+        mark_ticket_seen(tid, "user")
+        t = get_ticket(tid)
+        await edit(q, ticket_transcript_text(t, ticket_messages(tid, 8)), ticket_thread_kb(t))
+        return
+
+    if data.startswith("u:tsend:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid or str(t["status"]) != "open":
+            await answer(q, "این تیکت باز نیست.", True)
+            return
+        tid = int(t["id"])
         set_action(uid, "support", str(tid))
         await edit(
             q,
-            f"🎫 <b>ارتباط با پشتیبانی (تیکت #{tid})</b>\n\n"
-            "لطفاً پیام، سوال یا درخواست خود را ارسال فرمایید. فقط متن و عکس پذیرفته می‌شود.",
+            f"✍️ <b>تیکت #{tid}</b> — پیامت را بنویس\n\n"
+            "متن یا عکس بفرست؛ پیام به همین گفتگو اضافه می‌شود.",
+            InlineKeyboardMarkup([
+                [user_button("📄 دیدن گفتگو", callback_data=f"u:ticket:{tid}", style="primary")],
+                [user_button("❌ خروج از حالت گفتگو", callback_data="u:support", style="danger")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:tclose:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        if str(t["status"]) != "open":
+            await answer(q, "این تیکت از قبل بسته شده.", True)
+            return
+        tid = int(t["id"])
+        clear_action(uid)
+        if not close_ticket(tid, uid):
+            await answer(q, "وضعیت تیکت تغییر کرده؛ دوباره بازش کن.", True)
+            return
+        with db() as c:
+            c.execute(
+                "INSERT INTO ticket_messages(ticket_id,sender_id,direction,kind,body,created_at) "
+                "VALUES(?,?,'note','text',?,?)",
+                (tid, uid, "کاربر تیکت را بست.", now()),
+            )
+        await notify_admins(
+            context, CAP_TICKETS,
+            f"✅ <b>کاربر تیکت #{tid} را بست</b>\n👤 {esc(t['full_name'])}",
+        )
+        await edit(
+            q,
+            f"✅ <b>تیکت #{tid} بسته شد.</b>\n\n"
+            "اگر تجربه‌ات را ثبت کنی به بهتر شدن پشتیبانی کمک می‌کنی:",
+            ticket_csat_kb(tid),
+        )
+        return
+
+    if data.startswith("u:treopen:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        if not reopen_ticket(tid):
+            await answer(q, "این تیکت باز است.", True)
+            return
+        tid = int(t["id"])
+        set_action(uid, "support", str(tid))
+        t = get_ticket(tid)
+        await edit(
+            q,
+            f"🔄 <b>تیکت #{tid} دوباره باز شد.</b>\n\n"
+            "پیام بعدی‌ات به همین گفتگو اضافه می‌شود.",
+            InlineKeyboardMarkup([
+                [user_button("📄 دیدن گفتگو", callback_data=f"u:ticket:{tid}", style="primary")],
+                [user_button("✅ بستن تیکت", callback_data=f"u:tclose:{tid}", style="danger")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:trate:"):
+        parts = data.split(":")
+        tid = to_int(parts[2]) if len(parts) > 2 else None
+        stars = to_int(parts[3]) if len(parts) > 3 else None
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid or stars is None:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        tid = int(t["id"])
+        if stars == 0:
+            await answer(q, "")
+            await edit(
+                q,
+                f"⭐ <b>امتیاز تیکت #{tid}</b>\n\nتجربه‌ات از این پشتیبانی چند ستاره است؟",
+                ticket_csat_kb(tid),
+            )
+            return
+        if not rate_ticket(tid, stars):
+            await answer(q, "ثبت امتیاز ناموفق بود.", True)
+            return
+        await answer(q, f"امتیاز {stars}/5 ثبت شد. ممنون 🙏")
+        await edit(
+            q,
+            f"⭐ <b>ممنون از بازخوردت</b>\n\n"
+            f"امتیاز تیکت #{tid}: <b>{stars}/5</b>\n"
+            "اگر توضیح بیشتری داری، دکمه «نوشتن نظر» را بزن.",
+            InlineKeyboardMarkup([
+                [user_button("✍️ نوشتن نظر", callback_data=f"u:tcomment:{tid}", style="primary")],
+                [user_button("🔙 پشتیبانی", callback_data="u:support", style="danger")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:tcomment:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid) if tid is not None else None
+        if not t or int(t["user_id"]) != uid:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        tid = int(t["id"])
+        set_action(uid, "ticket_comment", str(tid))
+        await edit(
+            q,
+            f"✍️ <b>نظر شما درباره تیکت #{tid}</b>\n\n"
+            "توضیحت را بنویس؛ فقط برای مدیران دیده می‌شود.",
             InlineKeyboardMarkup([
                 [user_button("❌ انصراف", callback_data="u:cancel", style="danger")],
-                [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
-            ])
+            ]),
         )
         return
 

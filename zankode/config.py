@@ -20,7 +20,9 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Any, Optional
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (
+    BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReactionTypeEmoji, Update,
+)
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import (
     Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
@@ -88,6 +90,13 @@ DEFAULTS = {
     "user_icon_referral": "",
     "user_icon_test": "",
     "user_icon_home": "",
+    # Support tickets. SLA escalation, idle nudges and auto-close are driven by
+    # these; 0 disables each of them. ``ticket_quick_replies`` overrides the
+    # built-in canned replies with "label::body||label::body".
+    "ticket_sla_minutes": "30",
+    "ticket_nudge_days": "3",
+    "ticket_autoclose_days": "7",
+    "ticket_quick_replies": "",
 }
 
 # ======================== User-facing Premium UI ========================
@@ -150,6 +159,45 @@ PAGE_SIZE = 8
 ACTION_TTL = 1800
 CB_COOLDOWN = 0.30
 MSG_COOLDOWN = 0.65
+
+# ======================== Support tickets ========================
+# One open ticket per user, with the whole conversation persisted in
+# ticket_messages so both sides can read it back (see zankode/storage.py).
+TICKET_CATEGORIES = {
+    "order": "سفارش و خرید",
+    "billing": "مالی و پرداخت",
+    "config": "کانفیگ و اتصال",
+    "technical": "مشکل فنی",
+    "other": "سایر موارد",
+}
+
+TICKET_PRIORITY_LABELS = {
+    "low": "پایین",
+    "normal": "عادی",
+    "high": "فوری",
+}
+
+TICKET_PRIORITY_ICONS = {"low": "🟢", "normal": "🟡", "high": "🔴"}
+
+TICKET_STATUS_LABELS = {"open": "باز", "closed": "بسته"}
+
+# A ticket that mentions any of these is raised to "high" on arrival, so an
+# outage does not sit in the same queue as a question about pricing.
+TICKET_HIGH_PRIORITY_WORDS = (
+    "قطعی", "قطع شد", "قطع شده", "وصل نمی", "کانکت نمی", "کار نمی", "خراب",
+    "پول کم", "کم شد", "شارژ نشد", "دزد", "هک", "مسدود", "بلاک", "خطا",
+    "ارور", "error", "down", "پرداخت نشد", "عودت",
+)
+
+# Canned replies shown to admins as one-tap buttons. Overridable at runtime
+# through the ``ticket_quick_replies`` setting.
+DEFAULT_TICKET_QUICK_REPLIES = (
+    ("در حال بررسی", "سلام 🌹 پیام شما دریافت شد؛ در حال بررسی هستم و نتیجه را همین‌جا اعلام می‌کنم."),
+    ("درخواست کانفیگ", "لطفاً کانفیگ یا لینک سرویس خود را همین‌جا ارسال کنید تا دقیق بررسی کنم."),
+    ("درخواست اطلاعات", "برای پیگیری سریع‌تر، شناسه سفارش یا آیدی عددی خود را ارسال کنید."),
+    ("راه‌حل داده شد", "مشکل بررسی شد ✅ اگر دوباره تکرار شد همین تیکت را ادامه دهید."),
+    ("بستن تیکت", "با اجازه شما این تیکت را می‌بندم؛ اگر موضوعی ماند همین‌جا بنویسید تا دوباره باز شود."),
+)
 
 # Security / abuse controls
 ORDER_CREATE_COOLDOWN = 4.0

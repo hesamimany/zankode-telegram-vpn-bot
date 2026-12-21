@@ -70,7 +70,10 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:approve:", "a:reject:", "a:rej:", "a:deliver:",
         "a:buyers:", "a:buyerorders:",
     ),
-    CAP_TICKETS: ("a:tickets:", "a:ticket:", "a:treply:", "a:tclose:"),
+    CAP_TICKETS: (
+        "a:tickets:", "a:ticket:", "a:treply:", "a:tclose:", "a:tclosed:",
+        "a:tcat:", "a:tq:", "a:tassign:", "a:tnote:", "a:treopen:", "a:tsearch",
+    ),
     CAP_WALLETS: (
         "a:wallets", "a:wtopups:", "a:wtopup:", "a:wapprove:", "a:wreject:",
     ),
@@ -173,6 +176,8 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "xui_set_days": CAP_XUI,
     "xui_set_quota": CAP_XUI,
     "ticket_reply": CAP_TICKETS,
+    "ticket_note": CAP_TICKETS,
+    "ticket_search": CAP_TICKETS,
     "broadcast": CAP_BROADCAST,
     "card_add": CAP_PAYMENTS,
     "card_edit": CAP_PAYMENTS,

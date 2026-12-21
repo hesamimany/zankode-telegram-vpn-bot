@@ -117,6 +117,8 @@ def _test_label() -> str:
 
 
 def main_kb(uid: int) -> InlineKeyboardMarkup:
+    unread = ticket_unread_for_user(uid) if uid else 0
+    support_title = f"پشتیبانی ({unread})" if unread else "پشتیبانی"
     rows = [
         [user_menu_button("shop", "خرید سرویس", callback_data="u:plans", style="primary")],
         [
@@ -129,7 +131,7 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
         ],
         [
             user_menu_button("orders", "سفارش‌ها", callback_data="u:orders", style="primary"),
-            user_menu_button("support", "پشتیبانی", callback_data="u:support", style="danger"),
+            user_menu_button("support", support_title, callback_data="u:support", style="danger"),
         ],
         [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
         [user_menu_button("test", f"اکانت تست ({_test_label()})", callback_data="u:test", style="primary")],
@@ -182,6 +184,8 @@ def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
     Buttons the caller's role cannot use are dropped, so the menu never offers a
     button the gate would deny. ``uid=None`` renders the full menu (owner view).
     """
+    ticket_unread = ticket_unread_admin_total()
+    ticket_label = f"🎫 تیکت‌ها ({ticket_unread})" if ticket_unread else "🎫 تیکت‌ها"
     rows = [
         [
             InlineKeyboardButton("🧾 فیش‌ها", callback_data="a:pending:0"),
@@ -200,7 +204,7 @@ def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("🔔 اعلان‌ها", callback_data="a:notifications"),
-            InlineKeyboardButton("🎫 تیکت‌ها", callback_data="a:tickets:0"),
+            InlineKeyboardButton(ticket_label, callback_data="a:tickets:0"),
         ],
         [
             InlineKeyboardButton("🔍 جستجوی سراسری", callback_data="a:globalsearch"),
@@ -588,6 +592,183 @@ def admin_order_text(o) -> str:
         f"📌 {STATUS.get(o['status'], esc(o['status']))}"
         f"{xui_part}"
     )
+
+# ======================== Support ticket UI ========================
+# Bot API has no threaded chat widget, so the conversation view is a transcript
+# digest plus a keyboard that keeps both sides inside the ticket. That is what
+# turns one-shot forwarding into a continuous conversation.
+
+def _ticket_time(value) -> str:
+    raw = str(value or "")
+    return raw[11:16] if len(raw) >= 16 else ""
+
+def ticket_category_text(t) -> str:
+    return TICKET_CATEGORIES.get(str(t["category"] or "other"), TICKET_CATEGORIES["other"])
+
+def ticket_priority_text(t) -> str:
+    key = str(t["priority"] or "normal")
+    icon = TICKET_PRIORITY_ICONS.get(key, "")
+    return f"{icon} {TICKET_PRIORITY_LABELS.get(key, key)}".strip()
+
+def ticket_status_text(t) -> str:
+    return TICKET_STATUS_LABELS.get(str(t["status"] or "open"), "باز")
+
+def ticket_list_label(t) -> str:
+    dot = "🔴 " if int(t["unread_admin"] or 0) else ""
+    icon = TICKET_PRIORITY_ICONS.get(str(t["priority"] or "normal"), "🟡")
+    name = str(t["full_name"] or "کاربر")[:18]
+    cat = ticket_category_text(t)
+    return f"{dot}{icon} #{t['id']} • {cat} • {name}"
+
+def ticket_message_line(m, *, for_admin: bool = False, user_name: str = "کاربر") -> str:
+    direction = str(m["direction"] or "in")
+    if direction == "note":
+        who = "🔒 <b>یادداشت داخلی</b>"
+    elif direction == "out":
+        who = "🎧 <b>پشتیبانی</b>"
+    else:
+        who = f"👤 <b>{esc(user_name)}</b>" if for_admin else "👤 <b>شما</b>"
+    stamp = _ticket_time(m["created_at"])
+    head = f"{who} • {stamp}" if stamp else who
+    parts = [esc(str(m["body"] or "").strip())] if str(m["body"] or "").strip() else []
+    if str(m["kind"] or "") == "photo":
+        parts.append("🖼 <i>عکس</i>")
+    body = "\n".join(p for p in parts if p) or "📎 <i>پیوست</i>"
+    return f"{head}\n{body}"
+
+def ticket_transcript_text(t, msgs, *, for_admin: bool = False) -> str:
+    name = str(t["full_name"] or "کاربر")
+    lines = [
+        f"🎫 <b>تیکت #{t['id']}</b> • {ticket_status_text(t)}",
+        f"🏷 موضوع: <b>{ticket_category_text(t)}</b> • ⚡ اولویت: <b>{ticket_priority_text(t)}</b>",
+    ]
+    if for_admin:
+        lines.append(
+            f"👤 {esc(name)} • 🆔 <code>{t['user_id']}</code>"
+            f" • 🔗 {esc(username_text(t['username']))}"
+        )
+        if int(t["assigned_to"] or 0):
+            lines.append(f"🙋 در دست: <code>{t['assigned_to']}</code>")
+    if int(t["rating"] or 0):
+        lines.append(f"⭐ امتیاز کاربر: <b>{int(t['rating'])}/5</b>")
+    lines.append(divider())
+    if not msgs:
+        lines.append("<i>هنوز پیامی ثبت نشده است.</i>")
+    for m in msgs:
+        lines.append(ticket_message_line(m, for_admin=for_admin, user_name=name))
+    lines.append(divider())
+    if str(t["status"]) == "closed":
+        lines.append("✅ این تیکت بسته شده است؛ اگر موضوع ادامه دارد می‌توانید بازش کنید.")
+    else:
+        lines.append("✍️ پیام بعدی را همین‌جا بفرستید؛ گفتگو ادامه پیدا می‌کند.")
+    return "\n".join(lines)
+
+def ticket_stats_line() -> str:
+    s = ticket_stats()
+    line = (
+        f"📊 باز: <b>{s['open']}</b> • بدون پاسخ: <b>{s['unanswered']}</b>"
+        f" • میانگین اولین پاسخ: <b>{s['avg_first_minutes']}</b> دقیقه"
+    )
+    if s["rated"]:
+        line += f" • رضایت: <b>⭐ {s['avg_rating']}</b> ({s['rated']} نظر)"
+    return line
+
+def ticket_category_kb() -> InlineKeyboardMarkup:
+    rows = [
+        [user_button(f"🏷 {label}", callback_data=f"u:tnew:{key}", style="primary")]
+        for key, label in TICKET_CATEGORIES.items()
+    ]
+    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+def support_hub_kb(t, unread: int = 0) -> InlineKeyboardMarkup:
+    if t:
+        rows = [[user_button(
+            "💬 ادامه گفتگو", callback_data=f"u:tsend:{t['id']}", style="success",
+            icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
+        )]]
+        label = f"📄 مشاهده گفتگو ({unread})" if unread else "📄 مشاهده گفتگو"
+        rows.append([user_button(label, callback_data=f"u:ticket:{t['id']}", style="primary")])
+    else:
+        rows = [[user_button(
+            "🎫 ثبت تیکت جدید", callback_data="u:tnew:other", style="success",
+            icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
+        )]]
+    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+def ticket_thread_kb(t) -> InlineKeyboardMarkup:
+    tid = int(t["id"])
+    rows = []
+    if str(t["status"]) == "open":
+        rows.append([user_button(
+            "✍️ نوشتن پیام", callback_data=f"u:tsend:{tid}", style="success",
+            icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
+        )])
+        rows.append([user_button("✅ بستن تیکت", callback_data=f"u:tclose:{tid}", style="danger")])
+    else:
+        rows.append([user_button("🔄 بازگشایی تیکت", callback_data=f"u:treopen:{tid}", style="success")])
+        if not int(t["rating"] or 0):
+            rows.append([user_button("⭐ ثبت امتیاز", callback_data=f"u:trate:{tid}:0", style="primary")])
+    rows.append([user_button("🔙 بازگشت به پشتیبانی", callback_data="u:support", style="danger")])
+    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+def ticket_csat_kb(tid: int) -> InlineKeyboardMarkup:
+    stars = [
+        user_button(f"{n} ⭐", callback_data=f"u:trate:{tid}:{n}", style="primary")
+        for n in range(1, 6)
+    ]
+    return InlineKeyboardMarkup([
+        stars,
+        [user_button("✍️ نوشتن نظر", callback_data=f"u:tcomment:{tid}", style="primary")],
+    ])
+
+def ticket_ack_kb(tid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        user_button("📄 دیدن گفتگو", callback_data=f"u:ticket:{tid}", style="primary"),
+        user_button("✅ بستن تیکت", callback_data=f"u:tclose:{tid}", style="danger"),
+    ]])
+
+def ticket_reply_kb(tid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        user_button("↩️ ادامه گفتگو", callback_data=f"u:tsend:{tid}", style="success"),
+        user_button("📄 دیدن گفتگو", callback_data=f"u:ticket:{tid}", style="primary"),
+    ]])
+
+def ticket_admin_notify_kb(tid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✍️ پاسخ", callback_data=f"a:treply:{tid}"),
+        InlineKeyboardButton("🎫 مشاهده تیکت", callback_data=f"a:ticket:{tid}"),
+    ]])
+
+def admin_ticket_kb(tid: int, uid: Optional[int] = None, t=None) -> InlineKeyboardMarkup:
+    rows = [[
+        InlineKeyboardButton("✍️ پاسخ", callback_data=f"a:treply:{tid}"),
+        InlineKeyboardButton("⚡ پاسخ سریع", callback_data=f"a:tq:{tid}"),
+    ], [
+        InlineKeyboardButton("🙋 اختصاص به من", callback_data=f"a:tassign:{tid}"),
+        InlineKeyboardButton("🔒 یادداشت داخلی", callback_data=f"a:tnote:{tid}"),
+    ]]
+    if t is not None and str(t["status"]) == "closed":
+        rows.append([InlineKeyboardButton("🔄 بازگشایی", callback_data=f"a:treopen:{tid}")])
+    else:
+        rows.append([InlineKeyboardButton("✅ بستن", callback_data=f"a:tclose:{tid}")])
+    user_button_data = f"a:user:{int(t['user_id'])}" if t is not None else "a:users"
+    rows.append([
+        InlineKeyboardButton("👤 پروفایل کاربر", callback_data=user_button_data),
+        InlineKeyboardButton("🔙 تیکت‌ها", callback_data="a:tickets:0"),
+    ])
+    rows.append([InlineKeyboardButton("🏠 پنل", callback_data="a:panel")])
+    return InlineKeyboardMarkup(_visible_rows(uid, rows))
+
+def ticket_quick_reply_kb(tid: int, uid: Optional[int] = None) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(f"⚡ {label}", callback_data=f"a:tq:{tid}:{idx}")]
+        for idx, (label, _body) in enumerate(ticket_quick_replies())
+    ]
+    rows.append([InlineKeyboardButton("🔙 بازگشت به تیکت", callback_data=f"a:ticket:{tid}")])
+    return InlineKeyboardMarkup(_visible_rows(uid, rows))
 
 def rate_limit(context, uid: int, bucket: str, cool: float) -> bool:
     store = context.application.bot_data.setdefault("_rl", {})

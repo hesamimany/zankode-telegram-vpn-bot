@@ -1021,19 +1021,96 @@ async def render_test_reviews(q, page: int):
         InlineKeyboardMarkup(rows)
     )
 
-async def render_tickets(q, page: int):
-    ds = list_tickets(page)
+async def render_tickets(q, page: int, status: str = "open", category: Optional[str] = None):
+    """Ticket inbox: unread first, category filters, and a closed archive tab."""
+    status = status if status in ("open", "closed") else "open"
+    category = category if category in TICKET_CATEGORIES else None
+    ds = list_tickets(page, status=status, category=category)
     more = len(ds) > PAGE_SIZE
     ds = ds[:PAGE_SIZE]
-    rows = [[InlineKeyboardButton(
-        f"🎫 #{t['id']} • {t['full_name']}", callback_data=f"a:ticket:{t['id']}"
-    )] for t in ds]
+
+    rows = [
+        [InlineKeyboardButton(ticket_list_label(t), callback_data=f"a:ticket:{t['id']}")]
+        for t in ds
+    ]
+
+    rows.append([
+        InlineKeyboardButton("📥 باز" + (" ✅" if status == "open" else ""), callback_data="a:tickets:0"),
+        InlineKeyboardButton("🗄 بسته" + (" ✅" if status == "closed" else ""), callback_data="a:tclosed:0"),
+    ])
+    rows.append([InlineKeyboardButton("🔍 جستجوی تیکت", callback_data="a:tsearch")])
+    if status == "open":
+        chips = [InlineKeyboardButton(
+            "همه" + (" ✅" if not category else ""),
+            callback_data="a:tcat:open:all:0",
+        )]
+        for key, label in TICKET_CATEGORIES.items():
+            chips.append(InlineKeyboardButton(
+                label + (" ✅" if category == key else ""),
+                callback_data=f"a:tcat:open:{key}:0",
+            ))
+        rows.append(chips[:3])
+        rows.append(chips[3:])
+
     nav = []
-    if page > 0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:tickets:{page-1}"))
-    if more: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:tickets:{page+1}"))
-    if nav: rows.append(nav)
+    if page > 0:
+        nav.append(InlineKeyboardButton(
+            "⬅️ قبلی", callback_data=f"a:tcat:{status}:{category or 'all'}:{page-1}"
+        ))
+    if more:
+        nav.append(InlineKeyboardButton(
+            "بعدی ➡️", callback_data=f"a:tcat:{status}:{category or 'all'}:{page+1}"
+        ))
+    if nav:
+        rows.append(nav)
     rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
-    await edit(q, f"🎫 <b>تیکت‌های باز</b>\nصفحه {page+1}", InlineKeyboardMarkup(rows))
+
+    title = "تیکت‌های باز" if status == "open" else "تیکت‌های بسته‌شده"
+    if category:
+        title += f" • {TICKET_CATEGORIES[category]}"
+    await edit(
+        q,
+        f"🎫 <b>{title}</b>\nصفحه {page+1}\n{ticket_stats_line()}",
+        InlineKeyboardMarkup(rows),
+    )
+
+
+async def render_ticket(q, context, tid: int):
+    """Conversation view for one ticket: transcript, quick actions, ack."""
+    t = get_ticket(tid)
+    if not t:
+        await edit(q, "🎫 تیکت پیدا نشد.", admin_kb(getattr(q.from_user, "id", None)))
+        return
+
+    unread = int(t["unread_admin"] or 0)
+    if unread:
+        mark_ticket_seen(int(t["id"]), "admin")
+        last = ticket_last_inbound(int(t["id"]))
+        if last and int(last["tg_message_id"] or 0):
+            try:
+                await context.bot.set_message_reaction(
+                    chat_id=int(t["user_id"]),
+                    message_id=int(last["tg_message_id"]),
+                    reaction=[ReactionTypeEmoji("👀")],
+                )
+            except TelegramError:
+                pass
+        if not t["ack_at"]:
+            try:
+                await context.bot.send_message(
+                    int(t["user_id"]),
+                    "👀 پیام شما توسط تیم پشتیبانی دیده شد.",
+                )
+            except TelegramError:
+                pass
+            mark_ticket_acknowledged(int(t["id"]))
+        t = get_ticket(tid)
+
+    await edit(
+        q,
+        ticket_transcript_text(t, ticket_messages(tid, 6, include_notes=True), for_admin=True),
+        admin_ticket_kb(tid, getattr(q.from_user, "id", None), t),
+    )
 
 async def render_settings(q):
     unpaid_h = to_int(setting("unpaid_order_expiry_hours", "24"))

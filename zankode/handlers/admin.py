@@ -1144,42 +1144,157 @@ async def admin_callback(q, context, data: str):
         return
 
     if data.startswith("a:tickets:"):
-        await render_tickets(q, int(data.rsplit(":",1)[1]))
+        await render_tickets(q, int(data.rsplit(":", 1)[1]))
         return
 
-    if data.startswith("a:ticket:"):
-        tid = int(data.rsplit(":",1)[1])
-        t = get_ticket(tid)
-        if not t: return
+    if data.startswith("a:tclosed:"):
+        await render_tickets(q, int(data.rsplit(":", 1)[1]), status="closed")
+        return
+
+    if data.startswith("a:tcat:"):
+        # a:tcat:<status>:<category|all>:<page>
+        parts = data.split(":")
+        if len(parts) >= 5:
+            cat = None if parts[3] == "all" else parts[3]
+            await render_tickets(
+                q, to_int(parts[4]) or 0, status=parts[2], category=cat
+            )
+        return
+
+    if data == "a:tsearch":
+        set_action(aid, "ticket_search")
         await edit(
             q,
-            f"🎫 <b>تیکت #{tid}</b>\n\n👤 {esc(t['full_name'])}\n"
-            f"🆔 <code>{t['user_id']}</code>\n🔗 {esc(username_text(t['username']))}",
-            InlineKeyboardMarkup([
-                [InlineKeyboardButton("✍️ پاسخ", callback_data=f"a:treply:{tid}")],
-                [InlineKeyboardButton("✅ بستن", callback_data=f"a:tclose:{tid}")],
-                [InlineKeyboardButton("🔙 تیکت‌ها", callback_data="a:tickets:0")],
-            ])
+            "🔍 <b>جستجوی تیکت</b>\n\n"
+            "شماره تیکت، آیدی کاربر، نام یا یوزرنیم را بفرست.",
+            InlineKeyboardMarkup([[
+                InlineKeyboardButton("🔙 تیکت‌ها", callback_data="a:tickets:0")
+            ]]),
         )
         return
 
+    if data.startswith("a:ticket:"):
+        tid = to_int(data.rsplit(":", 1)[1])
+        if tid is None:
+            return
+        await render_ticket(q, context, tid)
+        return
+
     if data.startswith("a:treply:"):
-        tid = int(data.rsplit(":",1)[1])
+        tid = int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid)
+        if not t or str(t["status"]) != "open":
+            await answer(q, "این تیکت بسته است.", True)
+            return
         set_action(aid, "ticket_reply", str(tid))
-        await context.bot.send_message(aid, f"✍️ پاسخ تیکت #{tid} رو بفرست؛ متن، عکس یا فایل.")
+        await context.bot.send_message(
+            aid,
+            f"✍️ پاسخ تیکت #{tid} را بفرست؛ متن، عکس یا فایل.\n"
+            "پاسخ به گفتگو اضافه می‌شود و کاربر دکمه «ادامه گفتگو» می‌گیرد.",
+        )
+        return
+
+    if data.startswith("a:tq:"):
+        parts = data.split(":")
+        tid = to_int(parts[2]) if len(parts) > 2 else None
+        t = get_ticket(tid) if tid is not None else None
+        if not t:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        if len(parts) == 3:
+            await edit(
+                q,
+                f"⚡ <b>پاسخ سریع • تیکت #{tid}</b>\n\n"
+                "یکی از پاسخ‌های آماده را انتخاب کن:",
+                ticket_quick_reply_kb(int(t["id"]), aid),
+            )
+            return
+        idx = to_int(parts[3])
+        replies = ticket_quick_replies()
+        if idx is None or not (0 <= idx < len(replies)):
+            await answer(q, "پاسخ آماده معتبر نیست.", True)
+            return
+        label, body = replies[idx]
+        if not await send_ticket_reply(context, int(t["id"]), actor=aid, text=body):
+            await answer(q, "ارسال ناموفق بود.", True)
+            return
+        audit(aid, "ticket_quick_reply", f"{t['id']}:{label}")
+        await answer(q, "✅ ارسال شد.")
+        await render_ticket(q, context, int(t["id"]))
+        return
+
+    if data.startswith("a:tassign:"):
+        tid = int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid)
+        if not t:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        if not assign_ticket(tid, aid):
+            await answer(q, "این تیکت بسته است.", True)
+            return
+        audit(aid, "ticket_assign", str(tid))
+        await answer(q, "به شما اختصاص یافت.")
+        await render_ticket(q, context, tid)
+        return
+
+    if data.startswith("a:tnote:"):
+        tid = int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid)
+        if not t:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        set_action(aid, "ticket_note", str(tid))
+        await context.bot.send_message(
+            aid,
+            f"🔒 یادداشت داخلی تیکت #{tid} را بفرست.\n"
+            "کاربر این متن را نمی‌بیند؛ فقط تیم پشتیبانی.",
+        )
         return
 
     if data.startswith("a:tclose:"):
-        tid = int(data.rsplit(":",1)[1])
+        tid = int(data.rsplit(":", 1)[1])
         t = get_ticket(tid)
-        if t:
+        if t and close_ticket(tid, aid):
             with db() as c:
-                c.execute("UPDATE tickets SET status='closed',updated_at=?,closed_at=? WHERE id=?",
-                          (now(), now(), tid))
+                c.execute(
+                    "INSERT INTO ticket_messages(ticket_id,sender_id,direction,kind,body,created_at) "
+                    "VALUES(?,?,'note','text',?,?)",
+                    (tid, aid, "تیکت توسط پشتیبانی بسته شد.", now()),
+                )
             try:
-                await context.bot.send_message(t["user_id"], f"✅ تیکت #{tid} بسته شد.", reply_markup=main_kb(t["user_id"]))
-            except TelegramError: pass
+                await context.bot.send_message(
+                    int(t["user_id"]),
+                    f"✅ <b>تیکت #{tid} بسته شد.</b>\n\n"
+                    "اگر تجربه‌ات را ثبت کنی به بهتر شدن پشتیبانی کمک می‌کنی:",
+                    parse_mode="HTML",
+                    reply_markup=ticket_csat_kb(tid),
+                )
+            except TelegramError:
+                pass
+            audit(aid, "ticket_close", str(tid))
+        await answer(q, "تیکت بسته شد.")
         await render_tickets(q, 0)
+        return
+
+    if data.startswith("a:treopen:"):
+        tid = int(data.rsplit(":", 1)[1])
+        t = get_ticket(tid)
+        if not t:
+            await answer(q, "تیکت پیدا نشد.", True)
+            return
+        if not reopen_ticket(tid):
+            await answer(q, "این تیکت از قبل باز است.", True)
+            return
+        try:
+            await context.bot.send_message(
+                int(t["user_id"]),
+                f"🔄 تیکت #{tid} دوباره باز شد؛ می‌توانید گفتگو را ادامه دهید.",
+            )
+        except TelegramError:
+            pass
+        audit(aid, "ticket_reopen", str(tid))
+        await answer(q, "تیکت باز شد.")
+        await render_ticket(q, context, tid)
         return
 
     if data == "a:broadcast":
