@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from zankode import roles, storage
+from zankode import roles, services, storage
 from zankode.handlers import messages as msg_handlers
 from zankode.handlers import router as router_mod
 from zankode.handlers import user as user_handlers
@@ -152,6 +152,74 @@ class OwnerAdminPanelTest(unittest.IsolatedAsyncioTestCase):
                 "u:plans",
             )
         self.assertIsNone(storage.get_action(OWNER_ID))
+
+    async def test_plan_edit_returns_to_plan_screen(self):
+        plan = storage.active_plans()[0]
+        pid = int(plan["id"])
+        storage.set_action(OWNER_ID, "plan_edit_price", str(pid))
+        message = SimpleNamespace(text="222000", reply_text=AsyncMock(), chat_id=OWNER_ID, message_id=1)
+        bot = AsyncMock()
+        update = SimpleNamespace(effective_message=message, effective_user=SimpleNamespace(id=OWNER_ID))
+        handled = await msg_handlers.admin_action(
+            update, SimpleNamespace(bot=bot),
+            {"action": "plan_edit_price", "payload": str(pid)},
+        )
+        self.assertTrue(handled)
+        self.assertEqual(int(storage.get_plan(pid)["price"]), 222000)
+        sent_text = bot.send_message.await_args.args[1]
+        kb = bot.send_message.await_args.kwargs["reply_markup"]
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("حالت تحویل", sent_text)
+        self.assertIn(f"a:pflag:{pid}:no_expiry", callbacks)
+        self.assertIn(f"a:ptoggle:{pid}", callbacks)
+
+    async def test_product_edit_returns_to_product_screen(self):
+        pr = storage.list_products()[0]
+        pid = int(pr["id"])
+        storage.set_action(OWNER_ID, "product_edit_title", str(pid))
+        message = SimpleNamespace(text="عنوان تازه", reply_text=AsyncMock(), chat_id=OWNER_ID, message_id=1)
+        bot = AsyncMock()
+        update = SimpleNamespace(effective_message=message, effective_user=SimpleNamespace(id=OWNER_ID))
+        handled = await msg_handlers.admin_action(
+            update, SimpleNamespace(bot=bot),
+            {"action": "product_edit_title", "payload": str(pid)},
+        )
+        self.assertTrue(handled)
+        self.assertEqual(storage.get_product(pid)["title"], "عنوان تازه")
+        sent_text = bot.send_message.await_args.args[1]
+        kb = bot.send_message.await_args.kwargs["reply_markup"]
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("عنوان تازه", sent_text)
+        self.assertIn(f"a:prodaddplan:{pid}", callbacks)
+
+    async def test_low_stock_only_alerts_for_active_inventory_plan(self):
+        category_id = storage.create_plan_category("دسته")
+        product_id = storage.create_product("محصول فعال", category_id=category_id, kind="vpn")
+        disabled_product = storage.create_product("محصول غیرفعال", kind="vpn")
+        storage.update_product(disabled_product, is_active=0)
+        n = storage.now()
+
+        def add_plan(mode, *, active=1, pid=product_id, title="v"):
+            with storage.db() as c:
+                return int(c.execute(
+                    "INSERT INTO plans(title,price,description,duration_days,provision_mode,"
+                    "product_id,is_active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (title, 1000, "", 30, mode, pid, active, n, n),
+                ).lastrowid)
+
+        xui_id = add_plan("xui", title="xui")
+        manual_id = add_plan("manual", title="manual")
+        off_id = add_plan("inventory", active=0, title="off")
+        disabled_product_plan = add_plan("inventory", pid=disabled_product, title="dp")
+        active_inventory = add_plan("inventory", title="active-inv")
+
+        bot = AsyncMock()
+        with patch.object(services, "notify_admins", AsyncMock(return_value=1)) as notify:
+            for plan_id in (xui_id, manual_id, off_id, disabled_product_plan):
+                await services.check_low_stock(bot, plan_id)
+            self.assertEqual(notify.await_count, 0)
+            await services.check_low_stock(bot, active_inventory)
+            notify.assert_awaited_once()
 
     async def test_plan_edit_denial_is_audited_only_for_real_unauthorized_roles(self):
         plan = storage.active_plans()[0]

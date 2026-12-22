@@ -1807,7 +1807,10 @@ def notification_counts() -> dict[str, int]:
                 "AND expires_at>? AND expires_at<=?", (COMPLETED, n, soon)
             ).fetchone()[0]),
             "low_plans": int(c.execute(
-                "SELECT COUNT(*) FROM plans p WHERE p.is_active=1 AND COALESCE(p.provision_mode,'inventory')='inventory' AND (SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='available')<=?",
+                "SELECT COUNT(*) FROM plans p WHERE p.is_active=1 "
+                "AND COALESCE(p.provision_mode,'inventory')='inventory' "
+                "AND (p.product_id IS NULL OR COALESCE((SELECT pr.is_active FROM products pr WHERE pr.id=p.product_id),1)=1) "
+                "AND (SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='available')<=?",
                 (threshold,)
             ).fetchone()[0]),
             "test_stock": int(c.execute("SELECT COUNT(*) FROM test_inventory WHERE status='available'").fetchone()[0]),
@@ -2190,6 +2193,10 @@ def parse_inbound_ids(value: str) -> list[int]:
 
 def plan_is_xui(plan) -> bool:
     return bool(plan and str(plan["provision_mode"] or "inventory").lower() == "xui")
+
+def plan_uses_inventory(plan) -> bool:
+    """Only inventory-mode plans draw from config stock and need low-stock alerts."""
+    return bool(plan and str(_row_get(plan, "provision_mode", "inventory") or "inventory").strip().lower() == "inventory")
 
 def plan_is_manual(plan) -> bool:
     return bool(plan and str(_row_get(plan, "provision_mode", "inventory") or "inventory").lower() == "manual")
