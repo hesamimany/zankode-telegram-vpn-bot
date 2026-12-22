@@ -94,6 +94,7 @@ class PostgresBackendTests(unittest.TestCase):
                 "payment_event", "invoice", "address_lease", "chain_cursor",
                 "sweep_record", "audit_log", "schema_meta",
                 "test_claims", "test_inventory", "test_reviews", "user_notes",
+                "admin_alerts",
                 "wallet_transactions", "wallet_topups", "gift_codes",
                 "xui_services", "referral_commissions", "referral_rewards",
                 "referrals", "stock_alerts", "audit", "actions", "tickets",
@@ -220,6 +221,23 @@ class PostgresBackendTests(unittest.TestCase):
         reward = storage.apply_referral_wallet_rewards(oid)
         self.assertEqual(reward["rate"], 4)
         self.assertEqual(reward["commission"], int(plan["price"]) * 4 // 100)
+
+    def test_admin_alerts_record_and_resolve_on_postgres(self):
+        """`record_admin_alert` needs RETURNING id, and the resolve UPDATE must
+        report a row count — both differ from SQLite."""
+        alert_id = storage.record_admin_alert("receipt", 77, 900, 900, 1234, has_photo=1)
+        self.assertIsInstance(alert_id, int)
+        self.assertGreater(alert_id, 0)
+
+        rows = storage.unresolved_admin_alerts("receipt", 77)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(int(rows[0]["message_id"]), 1234)
+        self.assertEqual(int(rows[0]["has_photo"]), 1)
+
+        self.assertEqual(storage.mark_admin_alerts_resolved([alert_id], 900), 1)
+        self.assertEqual(storage.mark_admin_alerts_resolved([alert_id], 900), 0)
+        self.assertEqual(storage.unresolved_admin_alerts("receipt", 77), [])
+        self.assertIsNotNone(storage.admin_alert_resolution("receipt", 77))
 
     def test_backup_dump_works_on_postgres(self):
         """The admin backup used sqlite3.backup(), which does not exist here."""

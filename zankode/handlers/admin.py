@@ -11,6 +11,7 @@ from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
 from ..forcejoin import invalidate, validate_channels, validate_report
+from ..notify import resolve_admin_alerts, stale_alert_text
 from .admin_views import *
 from .xuiactions import (
     email_for, render_client_detail, render_clients_list,
@@ -250,9 +251,19 @@ async def admin_callback(q, context, data: str):
         tid = int(data.rsplit(":", 1)[1])
         ok, top, new_bal = approve_wallet_topup(tid, aid)
         if not ok or not top:
-            await answer(q, "قبلاً بررسی شده یا قابل تأیید نیست.", True)
+            await answer(
+                q,
+                stale_alert_text("topup", tid) or "قبلاً بررسی شده یا قابل تأیید نیست.",
+                True,
+            )
             return
         audit(aid, "wallet_topup_approve", f"topup={tid};user={top['user_id']}")
+        await resolve_admin_alerts(
+            context, "topup", tid,
+            actor=aid,
+            verdict=f"شارژ کیف پول #{tid} تأیید شد",
+            extra=f"💰 {money(top['amount'])}",
+        )
         try:
             await context.bot.send_message(
                 int(top["user_id"]),
@@ -272,6 +283,11 @@ async def admin_callback(q, context, data: str):
             await answer(q, "قابل رد نیست.", True)
             return
         if reject_wallet_topup(tid, "فیش شارژ تأیید نشد."):
+            await resolve_admin_alerts(
+                context, "topup", tid,
+                actor=aid,
+                verdict=f"شارژ کیف پول #{tid} رد شد",
+            )
             try:
                 await context.bot.send_message(int(top["user_id"]), f"❌ فیش شارژ کیف پول #{tid} تأیید نشد.", reply_markup=main_kb(int(top["user_id"])))
             except TelegramError:
@@ -466,7 +482,11 @@ async def admin_callback(q, context, data: str):
         oid = int(data.rsplit(":",1)[1])
         o = get_order(oid)
         if not o or o["status"] != AWAIT_ADMIN:
-            await answer(q, "قبلاً بررسی شده.", True)
+            await answer(
+                q,
+                stale_alert_text("receipt", oid) or "قبلاً بررسی شده.",
+                True,
+            )
             return
         await context.bot.send_message(
             aid, f"❌ دلیل رد سفارش #{oid}:",
@@ -1385,6 +1405,11 @@ async def admin_callback(q, context, data: str):
         tid = int(data.rsplit(":", 1)[1])
         t = get_ticket(tid)
         if t and close_ticket(tid, aid):
+            await resolve_admin_alerts(
+                context, "ticket", tid,
+                actor=aid,
+                verdict=f"تیکت #{tid} بسته شد",
+            )
             with db() as c:
                 c.execute(
                     "INSERT INTO ticket_messages(ticket_id,sender_id,direction,kind,body,created_at) "
@@ -1841,7 +1866,11 @@ def atomic_reject_order(oid: int, reason: str) -> bool:
 async def approve(q, context, oid: int):
     o = get_order(oid)
     if not o or o["status"] != AWAIT_ADMIN or not o["receipt_file_id"]:
-        await answer(q, "سفارش قابل تأیید نیست یا قبلاً بررسی شده.", True)
+        await answer(
+            q,
+            stale_alert_text("receipt", oid) or "سفارش قابل تأیید نیست یا قبلاً بررسی شده.",
+            True,
+        )
         return
     if not atomic_approve_order(oid):
         await answer(q, "سفارش هم‌زمان تغییر کرده؛ دوباره بازش کن.", True)
@@ -1851,6 +1880,11 @@ async def approve(q, context, oid: int):
         await q.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
         pass
+    await resolve_admin_alerts(
+        context, "receipt", oid,
+        actor=q.from_user.id,
+        verdict=f"سفارش #{oid} تأیید شد",
+    )
 
     delivered = await fulfill_approved_order(context, oid, actor="admin")
     o = get_order(oid)
@@ -1878,6 +1912,12 @@ async def reject(context, oid: int, reason: str, actor: Optional[int] = None):
     if not atomic_reject_order(oid, reason):
         return
     audit(actor, "reject", f"{oid}:{reason}")
+    await resolve_admin_alerts(
+        context, "receipt", oid,
+        actor=actor,
+        verdict=f"سفارش #{oid} رد شد",
+        extra=f"📝 {esc(reason[:120])}",
+    )
     try:
         await context.bot.send_message(
             o["user_id"],

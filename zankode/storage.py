@@ -480,6 +480,25 @@ def init_db():
             is_active INTEGER NOT NULL DEFAULT 1
         );
 
+        -- Where every admin work card went. A review card (receipt, wallet
+        -- top-up, ticket, manual-delivery request) is fanned out as one message
+        -- per admin; without this row nothing can update or retire the other
+        -- admins' copies, which is how two people ended up acting on the same
+        -- payment. `resolve_admin_alerts()` retires them.
+        CREATE TABLE IF NOT EXISTS admin_alerts(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            entity_id INTEGER NOT NULL,
+            admin_id INTEGER NOT NULL,
+            chat_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL,
+            has_photo INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            resolved_at TEXT,
+            resolved_by INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS idx_admin_alerts_target ON admin_alerts(kind,entity_id,resolved_at);
+
         -- Card-to-card destination cards. Exactly one row may be active: the
         -- partial unique index below is the invariant, not a convention.
         CREATE TABLE IF NOT EXISTS payment_cards(
@@ -864,6 +883,62 @@ def audit(actor: Optional[int], action: str, details: str = ""):
             "INSERT INTO audit(actor_id,action,details,created_at) VALUES(?,?,?,?)",
             (actor, action[:100], details[:1000], now())
         )
+
+def record_admin_alert(
+    kind: str,
+    entity_id: int,
+    admin_id: int,
+    chat_id: int,
+    message_id: int,
+    has_photo: int = 0,
+) -> int:
+    """Remember one delivered admin work card so it can be retired later."""
+    with db() as c:
+        return _insert_returning_id(
+            c,
+            "INSERT INTO admin_alerts("
+            "kind,entity_id,admin_id,chat_id,message_id,has_photo,created_at"
+            ") VALUES(?,?,?,?,?,?,?)",
+            (
+                str(kind)[:40], int(entity_id), int(admin_id), int(chat_id),
+                int(message_id), 1 if has_photo else 0, now(),
+            ),
+        )
+
+def unresolved_admin_alerts(kind: str, entity_id: int):
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM admin_alerts WHERE kind=? AND entity_id=? "
+            "AND resolved_at IS NULL ORDER BY id",
+            (str(kind)[:40], int(entity_id)),
+        ).fetchall()
+
+def mark_admin_alerts_resolved(alert_ids, actor: Optional[int]) -> int:
+    """Retire the given cards; a second call resolves nothing."""
+    ids = [int(a) for a in alert_ids or []]
+    if not ids:
+        return 0
+    stamp = now()
+    done = 0
+    with db() as c:
+        for alert_id in ids:
+            cur = c.execute(
+                "UPDATE admin_alerts SET resolved_at=?,resolved_by=? "
+                "WHERE id=? AND resolved_at IS NULL",
+                (stamp, actor, alert_id),
+            )
+            done += max(0, int(cur.rowcount or 0))
+    return done
+
+def admin_alert_resolution(kind: str, entity_id: int):
+    """First resolution recorded for a work item, for a stale-button answer."""
+    with db() as c:
+        return c.execute(
+            "SELECT resolved_by,resolved_at FROM admin_alerts "
+            "WHERE kind=? AND entity_id=? AND resolved_at IS NOT NULL "
+            "ORDER BY resolved_at LIMIT 1",
+            (str(kind)[:40], int(entity_id)),
+        ).fetchone()
 
 def setting(k: str, default: str = "") -> str:
     with db() as c:

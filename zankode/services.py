@@ -8,7 +8,8 @@ from .utils import *
 from .db import DATABASE_ERRORS
 from .storage import *
 from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_TICKETS, CAP_WALLETS
-from .notify import bot_of, notify_admins, notify_admins_photo
+from .notify import admin_actor_label, bot_of, notify_admins, notify_admins_photo
+from .notify import resolve_admin_alerts, stale_alert_text
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
@@ -393,6 +394,16 @@ async def send_ticket_reply(
         tid, sender_id=actor, direction="out", kind=kind, body=text, file_id=file_id
     )
     mark_ticket_seen(tid, "admin")
+    # Whoever answers takes the ticket: the header then names one owner instead
+    # of everyone assuming somebody else is on it.
+    if actor and not int(t["assigned_to"] or 0):
+        assign_ticket(tid, int(actor))
+    await resolve_admin_alerts(
+        context, "ticket", tid,
+        actor=actor,
+        verdict=f"تیکت #{tid} پاسخ داده شد",
+        extra=f"👤 {admin_actor_label(actor)}",
+    )
     return True
 
 
@@ -1210,6 +1221,7 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
             [InlineKeyboardButton("📤 ارسال کانفیگ", callback_data=f"a:deliver:{oid}")],
             [InlineKeyboardButton("🧾 سفارش", callback_data=f"a:order:{oid}")],
         ]),
+        kind="deliver", entity_id=oid,
     )
     return False
 
@@ -1228,7 +1240,8 @@ async def send_wallet_topup_admin(context, tid: int):
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("✅ تأیید شارژ", callback_data=f"a:wapprove:{tid}", style="success"),
                 InlineKeyboardButton("❌ رد", callback_data=f"a:wreject:{tid}", style="danger"),
-            ]])
+            ]]),
+            kind="topup", entity_id=tid,
         )
     except TelegramError:
         log.exception("wallet topup admin send failed")
@@ -1246,7 +1259,8 @@ async def send_receipt_admin(context, oid: int):
     ])
     try:
         await notify_admins_photo(
-            context, CAP_RECEIPTS, o["receipt_file_id"], admin_order_text(o), reply_markup=kb
+            context, CAP_RECEIPTS, o["receipt_file_id"], admin_order_text(o), reply_markup=kb,
+            kind="receipt", entity_id=oid,
         )
     except TelegramError:
         log.exception("send receipt admin failed")
