@@ -200,6 +200,23 @@ TICKET_PRIORITY_LABELS = {
     "high": "فوری",
 }
 
+# General catalog: a product has a kind (what is being sold) while each plan
+# under it has a provision mode (how the order is fulfilled). Kind is a label;
+# only provision_mode drives behavior.
+PLAN_KINDS = {
+    "vpn": "سرویس VPN / کانفیگ",
+    "license": "لایسنس",
+    "account": "اکانت",
+    "service": "سرویس",
+    "other": "سایر",
+}
+
+PROVISION_MODE_LABELS = {
+    "xui": "3X-UI خودکار",
+    "inventory": "انبار کانفیگ",
+    "manual": "تحویل دستی",
+}
+
 TICKET_PRIORITY_ICONS = {"low": "🟢", "normal": "🟡", "high": "🔴"}
 
 TICKET_STATUS_LABELS = {"open": "باز", "closed": "بسته"}

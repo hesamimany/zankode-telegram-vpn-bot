@@ -99,7 +99,7 @@ class PostgresBackendTests(unittest.TestCase):
                 "xui_services", "referral_commissions", "referral_rewards",
                 "referrals", "stock_alerts", "audit", "actions", "tickets",
                 "orders", "coupon_uses", "coupons", "inventory", "plans",
-                "settings", "users",
+                "products", "plan_categories", "settings", "users",
             ]
             for t in tables:
                 try:
@@ -375,6 +375,40 @@ class PostgresBackendTests(unittest.TestCase):
         finally:
             storage.set_setting("card_number", "")
             storage.set_setting("card_holder", "")
+
+    def test_general_product_catalog_on_postgres(self):
+        storage.upsert_user(_user(8010, "catalog", "Catalog Tester"))
+        cid = storage.create_plan_category("دسته PG")
+        pid = storage.create_product("محصول PG", category_id=cid, kind="license", description="توضیح")
+        n = storage.now()
+        with storage.db() as c:
+            c.execute(
+                "INSERT INTO plans(title,price,description,duration_days,provision_mode,"
+                "product_id,no_expiry,allow_renew,is_active,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,1,?,?)",
+                ("سالانه", 50000, "", 30, "manual", pid, 1, 0, n, n),
+            )
+            vid = int(c.execute(
+                "SELECT id FROM plans WHERE product_id=? ORDER BY id DESC LIMIT 1", (pid,)
+            ).fetchone()["id"])
+        plan = storage.get_plan(vid)
+        self.assertEqual(plan["display_title"], "محصول PG — سالانه")
+        self.assertEqual(storage.catalog_categories()[0]["id"], cid)
+        oid = storage.create_order(8010, plan)
+        order = storage.get_order(oid)
+        self.assertEqual(order["plan_title"], "محصول PG — سالانه")
+        self.assertEqual(int(order["no_expiry_snapshot"]), 1)
+        self.assertTrue(storage.order_is_manual(order))
+        self.assertFalse(storage.order_allows_renew(order))
+
+        storage.update_status(oid, storage.APPROVED, approved=True)
+        staged = storage.stage_delivery_payload(oid, "متن", "FILE-PG", "document")
+        self.assertEqual(staged["file_id"], "FILE-PG")
+        self.assertTrue(storage.finalize_service_delivery(oid, "متن", owner_uid=8010))
+        final = storage.get_order(oid)
+        self.assertEqual(final["status"], storage.COMPLETED)
+        self.assertIsNone(final["expires_at"])
+        self.assertEqual(final["delivered_file_id"], "FILE-PG")
 
     def test_fractional_values_survive(self):  # noqa: D401
         storage.upsert_user(_user(8005, "frac", "Frac"))

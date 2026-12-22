@@ -614,16 +614,61 @@ async def user_callback(q, context, data: str):
         if not active_plans():
             await edit(q, "📭 فعلاً پلن فعالی نداریم.", home_kb())
             return
-        await edit(q, "🛒 <b>انتخاب سرویس</b>\n\nپلن موردنظرت رو انتخاب کن:", plans_kb())
+        await edit(q, "🛒 <b>انتخاب سرویس</b>\n\nدسته‌بندی موردنظرت رو انتخاب کن:", catalog_root_kb())
+        return
+
+    if data.startswith("u:cat:"):
+        cid = to_int(data.rsplit(":", 1)[1])
+        if cid is None:
+            await answer(q, "دسته معتبر نیست.", True)
+            return
+        if cid == 0:
+            products = products_with_plans(active_only=True, category_id=0)
+            title = "سایر"
+        else:
+            cat = get_plan_category(int(cid))
+            products = (
+                products_with_plans(active_only=True, category_id=int(cid))
+                if cat and int(cat["is_active"] or 0) else []
+            )
+            title = str(cat["title"]) if cat else ""
+        if not products:
+            await answer(q, "محصولی در این دسته نیست.", True)
+            return
+        await edit(q, f"🗂 <b>{esc(title)}</b>\n\nمحصول موردنظرت رو انتخاب کن:", category_products_kb(int(cid)))
+        return
+
+    if data.startswith("u:product:"):
+        pid = to_int(data.rsplit(":", 1)[1])
+        pr = get_product(int(pid)) if pid is not None else None
+        if not pr or not int(pr["is_active"] or 0):
+            await answer(q, "محصول معتبر نیست.", True)
+            return
+        if not plans_for_product(int(pid), active_only=True):
+            await answer(q, "این محصول فعلاً پلن فعالی ندارد.", True)
+            return
+        kind = str(pr["kind"] or "vpn")
+        desc = str(pr["description"] or "").strip()
+        body = (
+            f"🧩 <b>{esc(pr['title'])}</b>\n\n"
+            f"🏷 نوع: <b>{PLAN_KINDS.get(kind, kind)}</b>\n"
+            + (f"📝 {esc(desc)}\n" if desc else "")
+            + "\nتنوع/پلن موردنظرت رو انتخاب کن:"
+        )
+        await edit(q, body, product_plans_kb(int(pid)))
         return
 
     if data.startswith("u:plan:"):
         pid = to_int(data.rsplit(":", 1)[1])
-        p = get_plan(pid) if pid is not None else None
+        p = get_plan(int(pid)) if pid is not None else None
         if not p or not p["is_active"]:
             await answer(q, "پلن معتبر نیست.", True)
             return
-        instant = stock_count(pid) > 0 and setting_on("auto_delivery")
+        is_manual = plan_is_manual(p)
+        is_xui = plan_is_xui(p)
+        kind = str(p["product_kind"] or "vpn")
+        show_vpn_specs = is_xui or kind == "vpn"
+        instant = (not is_manual) and stock_count(int(pid)) > 0 and setting_on("auto_delivery")
         cap = plan_capacity_state(p)
         cap_line = ""
         if cap["limit"] > 0:
@@ -631,6 +676,22 @@ async def user_callback(q, context, data: str):
                 f"\n📦 ظرفیت: <b>{cap['sold']}</b> از <b>{cap['limit']}</b>"
                 + ("" if not cap["sold_out"] else " • تکمیل شد ⛔")
             )
+        plan_name = str(p["display_title"] or p["title"] or "")
+        description = str(p["product_description"] or p["description"] or "").strip()
+        expiry_label = "♾ بدون انقضا" if plan_has_no_expiry(p) else fmt_days(p["duration_days"] or 30)
+        if is_manual:
+            delivery_text = "تحویل دستی توسط ادمین بعد از تأیید"
+        elif instant:
+            delivery_text = "فوری بعد از تأیید"
+        else:
+            delivery_text = "پس از تأیید ادمین"
+        spec_lines = ""
+        if show_vpn_specs:
+            spec_lines = (
+                f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
+                f"📱 تعداد کاربر همزمان: <b>{int(p['xui_ip_limit'] or 1)}</b>\n"
+            )
+        renew_line = "" if plan_allows_renew(p) else "\n🔄 این پلن قابل تمدید نیست."
         buy_rows = []
         if cap["sold_out"]:
             buy_rows.append([
@@ -643,19 +704,20 @@ async def user_callback(q, context, data: str):
             buy_rows.append([
                 user_button("🎁 خرید این سرویس برای هدیه", callback_data=f"u:giftbuy:{pid}", style="primary")
             ])
+        back_cb = f"u:product:{p['product_id']}" if p["product_id"] else "u:plans"
+        back_label = "↩️ بازگشت به محصول" if p["product_id"] else "↩️ بازگشت به پلن‌ها"
         buy_rows.append([
-            user_button("↩️ بازگشت به پلن‌ها", callback_data="u:plans", style="danger")
+            user_button(back_label, callback_data=back_cb, style="danger")
         ])
         await edit(
             q,
-            f"💎 <b>{esc(p['title'])}</b>\n\n"
+            f"💎 <b>{esc(plan_name)}</b>\n\n"
             f"💰 قیمت: <b>{money(p['price'])}</b>\n"
-            f"📅 اعتبار: <b>{fmt_days(p['duration_days'] or 30)}</b>\n"
-            f"📊 حجم: <b>{fmt_gb(p['xui_traffic_gb'])}</b>\n"
-            f"📱 تعداد کاربر همزمان: <b>{int(p['xui_ip_limit'] or 1)}</b>\n"
-            f"📝 {esc(p['description'])}\n"
-            f"⚡ تحویل: {'فوری بعد از تأیید' if instant else 'پس از تأیید ادمین'}"
-            + cap_line,
+            f"📅 اعتبار: <b>{expiry_label}</b>\n"
+            + spec_lines
+            + (f"📝 {esc(description)}\n" if description else "")
+            + f"⚡ تحویل: {delivery_text}"
+            + cap_line + renew_line,
             InlineKeyboardMarkup(buy_rows)
         )
         return
@@ -732,6 +794,9 @@ async def user_callback(q, context, data: str):
         if not parent or int(parent["user_id"]) != uid or parent["status"] != COMPLETED or int(parent["is_gift"] or 0):
             await answer(q, "این سرویس قابل تمدید فوری نیست.", True)
             return
+        if not order_allows_renew(parent):
+            await answer(q, "این سرویس قابل تمدید نیست.", True)
+            return
         p_now = get_plan(parent["plan_id"]) if parent["plan_id"] else None
         if not p_now or not p_now["is_active"]:
             await answer(q, "پلن فعلاً فعال نیست.", True)
@@ -764,6 +829,9 @@ async def user_callback(q, context, data: str):
         parent = get_order(parent_oid) if parent_oid is not None else None
         if not parent or int(parent["user_id"]) != uid or parent["status"] != COMPLETED or int(parent["is_gift"] or 0):
             await answer(q, "تمدید معتبر نیست.", True)
+            return
+        if not order_allows_renew(parent):
+            await answer(q, "این سرویس قابل تمدید نیست.", True)
             return
         if pending_renewal(uid, int(parent["id"])):
             await answer(q, "تمدید دیگری در جریان است.", True)
@@ -823,6 +891,9 @@ async def user_callback(q, context, data: str):
         parent_oid = to_int(data.rsplit(":", 1)[1])
         parent = get_order(parent_oid) if parent_oid is not None else None
         if not parent or parent["user_id"] != uid or parent["status"] != COMPLETED:
+            await answer(q, "این سرویس قابل تمدید نیست.", True)
+            return
+        if not order_allows_renew(parent):
             await answer(q, "این سرویس قابل تمدید نیست.", True)
             return
         existing = pending_renewal(uid, int(parent["id"]))
@@ -1106,7 +1177,8 @@ async def user_callback(q, context, data: str):
             back_cb = f"u:giftservice:{gift['id']}" if gift else "u:services"
             live_rows.append([user_button("↩️ سرویس هدیه", callback_data=back_cb, style="danger")])
         else:
-            live_rows.append([user_button("🔄 تمدید سرویس", callback_data=f"u:renew:{oid}", style="success")])
+            if order_allows_renew(o):
+                live_rows.append([user_button("🔄 تمدید سرویس", callback_data=f"u:renew:{oid}", style="success")])
             live_rows.append([user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")])
         await edit(
             q,
@@ -1124,16 +1196,23 @@ async def user_callback(q, context, data: str):
     if data.startswith("u:config:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
-        if not o or int(o["user_id"]) != int(uid) or not o["delivered_config"] or int(o["is_gift"] or 0):
+        if (
+            not o
+            or int(o["user_id"]) != int(uid)
+            or (not o["delivered_config"] and not o["delivered_file_id"])
+            or int(o["is_gift"] or 0)
+        ):
             await answer(q, "کانفیگ قابل دریافت نیست.", True)
             return
         try:
-            await send_protected_credential(
+            await send_delivery_payload(
                 context.bot,
                 uid,
-                f"🔐 <b>کانفیگ سفارش #{o['id']}</b>\n📦 {esc(o['plan_title'])}",
-                str(o["delivered_config"]),
-                f"zankode_order_{o['id']}.txt",
+                f"🔐 <b>سفارش #{o['id']}</b>\n📦 {esc(o['plan_title'])}",
+                str(o["delivered_config"] or ""),
+                file_id=str(o["delivered_file_id"] or ""),
+                file_type=str(o["delivered_file_type"] or ""),
+                filename=f"zankode_order_{o['id']}.txt",
                 reply_markup=InlineKeyboardMarkup([
                     [user_button("↩️ سفارش‌های من", callback_data="u:orders", style="danger")]
                 ]),
@@ -1163,12 +1242,13 @@ async def user_callback(q, context, data: str):
             if not int(o["is_gift"] or 0):
                 if xui_service_for_order(int(o["id"])):
                     rows.append([user_button("🔌 وضعیت لحظه‌ای سرویس", callback_data=f"u:xui:{oid}", style="primary")])
-                if o["delivered_config"] and len(str(o["delivered_config"])) > 1800:
+                if o["delivered_file_id"] or (o["delivered_config"] and len(str(o["delivered_config"])) > 1800):
                     rows.append([user_button("🔐 دریافت دوباره کانفیگ", callback_data=f"u:config:{oid}", style="primary")])
-                rows.append([user_button("🔄 تمدید سریع سرویس", callback_data=f"u:renew:{oid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID)])
-                p_now = get_plan(o["plan_id"]) if o["plan_id"] else None
-                if p_now and p_now["is_active"] and wallet_balance(uid) >= int(p_now["price"]):
-                    rows.append([user_button("⚡ تمدید فوری با کیف پول", callback_data=f"u:renewfast:{oid}", style="success")])
+                if order_allows_renew(o):
+                    rows.append([user_button("🔄 تمدید سریع سرویس", callback_data=f"u:renew:{oid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID)])
+                    p_now = get_plan(o["plan_id"]) if o["plan_id"] else None
+                    if p_now and p_now["is_active"] and wallet_balance(uid) >= int(p_now["price"]):
+                        rows.append([user_button("⚡ تمدید فوری با کیف پول", callback_data=f"u:renewfast:{oid}", style="success")])
             rows.append([user_button("🧾 فاکتور دیجیتال", callback_data=f"u:invoice:{oid}", style="primary")])
         rows.append([user_button("↩️ بازگشت به سفارش‌ها", callback_data="u:orders", style="danger")])
         await edit(q, user_order_text(o), InlineKeyboardMarkup(rows))

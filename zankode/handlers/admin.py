@@ -173,7 +173,7 @@ async def admin_callback(q, context, data: str):
         return
 
     if data == "a:targetplans":
-        rows = [[InlineKeyboardButton(p["title"], callback_data=f"a:targetseg:plan_{p['id']}")] for p in all_plans()]
+        rows = [[InlineKeyboardButton(pr["display_title"] or pr["title"], callback_data=f"a:targetseg:plan_{pr['id']}")] for pr in all_plans()]
         rows.append([InlineKeyboardButton("↩️ هدفمند", callback_data="a:target")])
         await edit(q, "📦 پلن را انتخاب کن:", InlineKeyboardMarkup(rows))
         return
@@ -522,21 +522,167 @@ async def admin_callback(q, context, data: str):
             await answer(q, "قابل تحویل نیست.", True)
             return
         set_action(aid, "deliver", str(oid))
-        await context.bot.send_message(aid, f"📤 کانفیگ سفارش #{oid} رو به صورت متن بفرست.")
+        await context.bot.send_message(
+            aid,
+            f"📤 محتوای سفارش #{oid} رو بفرست: متن/کانفیگ/کد، یا عکس/سند (با کپشن اختیاری)."
+        )
         return
 
-    if data == "a:plans":
+    if data in ("a:plans", "a:products"):
         await render_plans_admin(q)
         return
 
-    if data == "a:padd":
-        set_action(aid, "plan_add")
+    if data == "a:prodadd":
+        await answer(q)
+        await render_add_product_category_picker(q)
+        return
+
+    if data.startswith("a:prodadd:"):
+        cid = to_int(data.rsplit(":", 1)[1]) or 0
+        set_action(aid, "product_add", "" if cid == 0 else str(cid))
+        await answer(q)
         await context.bot.send_message(
             aid,
-            "➕ پلن جدید:\n<code>عنوان | قیمت | مدت(روز) | توضیحات</code>\n\n"
-            "فرمت قدیمی «عنوان | قیمت | توضیحات» هم پذیرفته می‌شود و مدت آن ۳۰ روز خواهد بود.",
-            parse_mode="HTML"
+            "➕ <b>محصول جدید</b>\n\nفرمت: <code>عنوان محصول | توضیحات</code>\n"
+            "توضیحات اختیاری است؛ نوع و دسته را بعداً از صفحه محصول تنظیم می‌کنی.",
+            parse_mode="HTML",
         )
+        return
+
+    if data == "a:cats":
+        await render_categories(q)
+        return
+
+    if data == "a:catadd":
+        set_action(aid, "cat_add")
+        await context.bot.send_message(aid, "🗂 عنوان دسته‌بندی جدید را بفرست:")
+        return
+
+    if data.startswith("a:cat:"):
+        await render_category(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:catedit:"):
+        cid = int(data.rsplit(":", 1)[1])
+        set_action(aid, "cat_edit", str(cid))
+        await context.bot.send_message(aid, "✏️ عنوان جدید دسته‌بندی را بفرست:")
+        return
+
+    if data.startswith("a:cattoggle:"):
+        cid = int(data.rsplit(":", 1)[1])
+        cat = get_plan_category(cid)
+        if cat:
+            update_plan_category(cid, is_active=0 if int(cat["is_active"] or 0) else 1)
+            audit(aid, "category_toggle", str(cid))
+        await render_categories(q)
+        return
+
+    if data.startswith("a:catup:") or data.startswith("a:catdn:"):
+        head, cid_s = data.rsplit(":", 1)
+        cid = int(cid_s)
+        move_plan_category(cid, -1 if head == "a:catup" else 1)
+        audit(aid, "category_move", f"{cid}:{head}")
+        await render_categories(q)
+        return
+
+    if data.startswith("a:catdel:"):
+        cid = int(data.rsplit(":", 1)[1])
+        cat = get_plan_category(cid)
+        if not cat:
+            await answer(q, "دسته پیدا نشد.", True)
+            return
+        await edit(
+            q,
+            f"🗑 <b>حذف دسته «{esc(cat['title'])}»؟</b>\n\n"
+            "محصولات این دسته حذف نمی‌شوند و به «بدون دسته» منتقل می‌شوند.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ حذف کن", callback_data=f"a:catdelok:{cid}", style="danger")],
+                [InlineKeyboardButton("↩️ انصراف", callback_data=f"a:cat:{cid}")],
+            ])
+        )
+        return
+
+    if data.startswith("a:catdelok:"):
+        cid = int(data.rsplit(":", 1)[1])
+        delete_plan_category(cid)
+        audit(aid, "category_delete", str(cid))
+        await render_categories(q)
+        return
+
+    if data.startswith("a:product:"):
+        await render_product_admin(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:prodedit:"):
+        _, _, spid, field = data.split(":", 3)
+        pid = int(spid)
+        field = field if field in ("title", "desc") else "title"
+        set_action(aid, f"product_edit_{field}", str(pid))
+        label = "عنوان جدید" if field == "title" else "توضیحات جدید"
+        await context.bot.send_message(aid, f"✏️ {label} محصول #{pid} را بفرست:")
+        return
+
+    if data.startswith("a:prodkind:"):
+        await render_product_kind_picker(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:prodkindset:"):
+        _, _, spid, kind = data.split(":", 3)
+        pid = int(spid)
+        update_product(pid, kind=kind)
+        audit(aid, "product_kind", f"{pid}:{kind}")
+        await render_product_admin(q, pid)
+        return
+
+    if data.startswith("a:prodcat:"):
+        await render_product_category_picker(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:prodcatset:"):
+        _, _, spid, scid = data.split(":", 3)
+        pid, cid = int(spid), int(scid)
+        update_product(pid, category_id=cid or None)
+        audit(aid, "product_category", f"{pid}:{cid}")
+        await render_product_admin(q, pid)
+        return
+
+    if data.startswith("a:prodtoggle:"):
+        pid = int(data.rsplit(":", 1)[1])
+        pr = get_product(pid)
+        if pr:
+            update_product(pid, is_active=0 if int(pr["is_active"] or 0) else 1)
+            audit(aid, "product_toggle", str(pid))
+        await render_product_admin(q, pid)
+        return
+
+    if data.startswith("a:prodaddplan:"):
+        pid = int(data.rsplit(":", 1)[1])
+        if not get_product(pid):
+            await answer(q, "محصول پیدا نشد.", True)
+            return
+        set_action(aid, "plan_add", str(pid))
+        await context.bot.send_message(
+            aid,
+            "➕ <b>تنوع/پلن جدید</b>\n\n"
+            "فرمت: <code>عنوان تنوع | قیمت | مدت(روز) | توضیحات</code>\n"
+            "عنوان تنوع و توضیحات اختیاری‌اند؛ مثال: <code>۱ ماهه | 100000 | 30</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    if data == "a:padd":
+        products = list_products()
+        if not products:
+            set_action(aid, "product_add", "")
+            await context.bot.send_message(
+                aid,
+                "➕ هنوز محصولی نداری. اول محصول بساز:\n<code>عنوان محصول | توضیحات</code>",
+                parse_mode="HTML",
+            )
+            return
+        rows = [[InlineKeyboardButton(pr["title"], callback_data=f"a:prodaddplan:{pr['id']}")] for pr in products]
+        rows.append([InlineKeyboardButton("↩️ محصولات", callback_data="a:plans")])
+        await edit(q, "➕ <b>افزودن پلن به کدام محصول؟</b>", InlineKeyboardMarkup(rows))
         return
 
     if data.startswith("a:plan:"):
@@ -544,6 +690,10 @@ async def admin_callback(q, context, data: str):
         p = get_plan(pid)
         if not p:
             return
+        plan_name = str(p["display_title"] or p["title"] or "")
+        is_xui = plan_is_xui(p)
+        is_manual = plan_is_manual(p)
+        mode_label = PROVISION_MODE_LABELS.get(str(p["provision_mode"] or "inventory"), "—")
         cap = plan_capacity_state(p)
         cap_text = (
             "📦 ظرفیت: <b>بدون سقف</b>\n"
@@ -551,50 +701,95 @@ async def admin_callback(q, context, data: str):
             else f"📦 ظرفیت: <b>{cap['sold']}</b> از <b>{cap['limit']}</b>"
             + (" • تکمیل ⛔\n" if cap["sold_out"] else f" • باقی‌مانده <b>{cap['left']}</b>\n")
         )
-        await edit(
-            q,
-            f"📦 <b>{esc(p['title'])}</b>\n\n"
-            f"💰 {money(p['price'])}\n"
-            f"📅 اعتبار: <b>{fmt_days(p['duration_days'] or 30)}</b>\n"
-            f"📝 {esc(p['description'])}\n"
-            f"🚚 روش تحویل: <b>{'3X-UI خودکار' if plan_is_xui(p) else 'انبار کانفیگ'}</b>\n"
-            + (
+        product_line = ""
+        if p["product_title"]:
+            product_line = (
+                f"🧩 محصول: <b>{esc(p['product_title'])}</b>"
+                + (f" • {esc(p['category_title'])}" if p["category_title"] else "")
+                + f" • {PLAN_KINDS.get(str(p['product_kind'] or 'vpn'), str(p['product_kind'] or ''))}\n"
+            )
+        delivery_line = f"🚚 حالت تحویل: <b>{mode_label}</b>\n"
+        if is_xui:
+            delivery_line += (
                 f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
                 f"📊 حجم: <b>{ltr(fmt_gb(p['xui_traffic_gb']))}</b> • 📱 IP: <b>{ltr(int(p['xui_ip_limit'] or 0))}</b>\n"
-                if plan_is_xui(p) else f"⚡ موجودی: <b>{stock_count(pid)}</b>\n"
             )
-            + cap_text
-            + f"📌 {'فعال ✅' if p['is_active'] else 'غیرفعال ⛔'}",
-            InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton("✏️ عنوان", callback_data=f"a:pedit:{pid}:title"),
-                    InlineKeyboardButton("💰 قیمت", callback_data=f"a:pedit:{pid}:price"),
-                ],
-                [
-                    InlineKeyboardButton("📝 توضیحات", callback_data=f"a:pedit:{pid}:desc"),
-                    InlineKeyboardButton("📅 مدت اعتبار", callback_data=f"a:pedit:{pid}:duration"),
-                ],
-                [
-                    InlineKeyboardButton("🔁 فعال/غیرفعال", callback_data=f"a:ptoggle:{pid}"),
-                    InlineKeyboardButton("🚚 حالت تحویل", callback_data=f"a:pmode:{pid}"),
-                ],
+        elif is_manual:
+            delivery_line += "✋ بدون انبار؛ هر سفارش دستی تحویل می‌شود.\n"
+        else:
+            delivery_line += f"⚡ موجودی: <b>{stock_count(pid)}</b>\n"
+        expiry_label = "بدون انقضا ♾" if plan_has_no_expiry(p) else fmt_days(p["duration_days"] or 30)
+        renew_label = "فعال ✅" if plan_allows_renew(p) else "غیرفعال ⛔"
+        rows = [
+            [
+                InlineKeyboardButton("✏️ عنوان", callback_data=f"a:pedit:{pid}:title"),
+                InlineKeyboardButton("💰 قیمت", callback_data=f"a:pedit:{pid}:price"),
+            ],
+            [
+                InlineKeyboardButton("📝 توضیحات", callback_data=f"a:pedit:{pid}:desc"),
+                InlineKeyboardButton("📅 مدت اعتبار", callback_data=f"a:pedit:{pid}:duration"),
+            ],
+            [
+                InlineKeyboardButton("🔁 فعال/غیرفعال", callback_data=f"a:ptoggle:{pid}"),
+                InlineKeyboardButton("🚚 حالت تحویل", callback_data=f"a:pmode:{pid}"),
+            ],
+        ]
+        if is_xui:
+            rows += [
                 [
                     InlineKeyboardButton("🛰 Inbound IDs", callback_data=f"a:pedit:{pid}:xui_inbounds"),
                     InlineKeyboardButton("📊 حجم XUI", callback_data=f"a:pedit:{pid}:xui_traffic"),
                 ],
                 [InlineKeyboardButton("🛰 اعمال گروهی Inbound روی کاربران پلن", callback_data=f"a:pbinb:{pid}")],
-                [
-                    InlineKeyboardButton("📱 IP Limit", callback_data=f"a:pedit:{pid}:xui_ip"),
-                    InlineKeyboardButton("📦 ظرفیت فروش", callback_data=f"a:pedit:{pid}:stock_limit"),
-                ],
-                [
-                    InlineKeyboardButton("⚡ موجودی", callback_data=f"a:stockp:{pid}"),
-                ],
-                [InlineKeyboardButton("📊 آمار دقیق پلن", callback_data=f"a:planstats:{pid}")],
-                [InlineKeyboardButton("🗄 بایگانی", callback_data=f"a:pdel:{pid}")],
-                [InlineKeyboardButton("↩️ بازگشت به پلن‌ها", callback_data="a:plans")],
-            ])
+                [InlineKeyboardButton("📱 IP Limit", callback_data=f"a:pedit:{pid}:xui_ip")],
+            ]
+        rows.append([
+            InlineKeyboardButton("📦 ظرفیت فروش", callback_data=f"a:pedit:{pid}:stock_limit"),
+            InlineKeyboardButton(
+                "♾ بدون انقضا" + (" ✅" if plan_has_no_expiry(p) else ""),
+                callback_data=f"a:pflag:{pid}:no_expiry",
+            ),
+        ])
+        rows.append([
+            InlineKeyboardButton(
+                "🔄 قابل تمدید" + (" ✅" if plan_allows_renew(p) else " ⛔"),
+                callback_data=f"a:pflag:{pid}:allow_renew",
+            ),
+        ])
+        if not is_xui and not is_manual:
+            rows.append([InlineKeyboardButton("⚡ موجودی", callback_data=f"a:stockp:{pid}")])
+        rows.append([InlineKeyboardButton("📊 آمار دقیق پلن", callback_data=f"a:planstats:{pid}")])
+        if p["product_id"]:
+            rows.append([InlineKeyboardButton("🧩 صفحه محصول", callback_data=f"a:product:{p['product_id']}")])
+        rows.append([InlineKeyboardButton("🗄 بایگانی", callback_data=f"a:pdel:{pid}")])
+        rows.append([InlineKeyboardButton("↩️ محصولات", callback_data="a:plans")])
+        await edit(
+            q,
+            f"📦 <b>{esc(plan_name)}</b>\n\n"
+            + product_line
+            + f"💰 {money(p['price'])}\n"
+            + f"📅 اعتبار: <b>{expiry_label}</b>\n"
+            + f"📝 {esc(p['description'] or p['product_description'] or '—')}\n"
+            + delivery_line
+            + cap_text
+            + f"🔄 قابل تمدید: <b>{renew_label}</b>\n"
+            + f"📌 {'فعال ✅' if p['is_active'] else 'غیرفعال ⛔'}",
+            InlineKeyboardMarkup(rows)
         )
+        return
+
+    if data.startswith("a:pflag:"):
+        _, _, spid, flag = data.split(":", 3)
+        pid = int(spid)
+        if flag in ("no_expiry", "allow_renew"):
+            p = get_plan(pid)
+            if p:
+                current = 1 if (plan_has_no_expiry(p) if flag == "no_expiry" else plan_allows_renew(p)) else 0
+                new_val = 0 if current else 1
+                with db() as c:
+                    c.execute(f"UPDATE plans SET {flag}=?,updated_at=? WHERE id=?", (new_val, now(), pid))
+                audit(aid, "plan_flag", f"{pid}:{flag}:{new_val}")
+        await admin_callback(q, context, f"a:plan:{pid}")
         return
 
     if data.startswith("a:pedit:"):
@@ -682,12 +877,18 @@ async def admin_callback(q, context, data: str):
             r = c.execute("SELECT provision_mode FROM plans WHERE id=?", (pid,)).fetchone()
             if r:
                 found = True
-                mode = "inventory" if str(r["provision_mode"] or "inventory") == "xui" else "xui"
+                current = str(r["provision_mode"] or "inventory").strip().lower()
+                mode = {"xui": "inventory", "inventory": "manual", "manual": "xui"}.get(current, "inventory")
                 c.execute("UPDATE plans SET provision_mode=?,updated_at=? WHERE id=?", (mode, now(), pid))
         audit(aid, "plan_provision_mode", f"{pid}:{mode if found else 'missing'}")
-        if found and mode == "xui":
-            await answer(q, "حالت XUI فعال شد؛ Inbound ID و حجم/IP را تنظیم کن.")
-        await render_plans_admin(q)
+        if found:
+            if mode == "xui":
+                await answer(q, "حالت XUI خودکار فعال شد؛ Inbound ID و حجم/IP را تنظیم کن.")
+            elif mode == "manual":
+                await answer(q, "حالت تحویل دستی فعال شد؛ انبار و Inbound لازم ندارد.")
+            else:
+                await answer(q, "حالت انبار کانفیگ فعال شد.")
+        await admin_callback(q, context, f"a:plan:{pid}")
         return
 
     if data == "a:xui":
@@ -880,7 +1081,7 @@ async def admin_callback(q, context, data: str):
                 c.execute("UPDATE plans SET is_active=?,updated_at=? WHERE id=?",
                           (0 if r["is_active"] else 1, now(), pid))
         audit(aid, "plan_toggle", str(pid))
-        await render_plans_admin(q)
+        await admin_callback(q, context, f"a:plan:{pid}")
         return
 
     if data.startswith("a:pdel:"):

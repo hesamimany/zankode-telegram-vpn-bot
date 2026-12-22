@@ -292,16 +292,22 @@ def admin_more_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
     ]
     return InlineKeyboardMarkup(_visible_rows(uid, rows))
 
+def _plan_price_suffix(p) -> str:
+    cap = plan_capacity_state(p)
+    if cap["limit"] > 0:
+        return " • تکمیل ⛔" if cap["sold_out"] else f" • {cap['left']} ظرفیت"
+    return ""
+
+def plan_plan_button_label(p, *, with_product: bool = False) -> str:
+    title = str(p["display_title"] if with_product else (p["title"] or p["display_title"] or ""))
+    return f"⚡ {title} • {money(p['price'])}{_plan_price_suffix(p)}"
+
 def plans_kb() -> InlineKeyboardMarkup:
     rows = []
     for p in active_plans():
-        cap = plan_capacity_state(p)
-        suffix = ""
-        if cap["limit"] > 0:
-            suffix = " • تکمیل ⛔" if cap["sold_out"] else f" • {cap['left']} ظرفیت"
         rows.append([
             user_button(
-                f"⚡ {p['title']} • {money(p['price'])}{suffix}",
+                plan_plan_button_label(p, with_product=True),
                 callback_data=f"u:plan:{p['id']}",
                 style="primary",
                 icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
@@ -309,6 +315,76 @@ def plans_kb() -> InlineKeyboardMarkup:
         ])
     rows.append([
         user_button("↩️ بازگشت", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_BACK_ID)
+    ])
+    return InlineKeyboardMarkup(rows)
+
+def catalog_root_kb() -> InlineKeyboardMarkup:
+    """Catalog root: category groups + any legacy product-less plans."""
+    rows = []
+    for g in catalog_categories():
+        rows.append([
+            user_button(
+                f"🗂 {g['title']} • {len(g['products'])} محصول",
+                callback_data=f"u:cat:{g['id']}",
+                style="primary",
+                icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
+            )
+        ])
+    for p in orphan_active_plans():
+        rows.append([
+            user_button(
+                plan_plan_button_label(p, with_product=True),
+                callback_data=f"u:plan:{p['id']}",
+                style="primary",
+                icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
+            )
+        ])
+    rows.append([
+        user_button("↩️ بازگشت", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_BACK_ID)
+    ])
+    return InlineKeyboardMarkup(rows)
+
+def category_products_kb(category_id: int) -> InlineKeyboardMarkup:
+    if category_id == 0:
+        products = products_with_plans(active_only=True, category_id=0)
+    else:
+        products = products_with_plans(active_only=True, category_id=category_id)
+    rows = []
+    for pr in products:
+        kind = str(pr["kind"] or "vpn")
+        kind_icon = "🔐" if kind == "vpn" else ("🔑" if kind == "license" else ("👤" if kind == "account" else "🧩"))
+        rows.append([
+            user_button(
+                f"{kind_icon} {pr['title']}",
+                callback_data=f"u:product:{pr['id']}",
+                style="primary",
+                icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
+            )
+        ])
+    rows.append([
+        user_button("↩️ دسته‌بندی‌ها", callback_data="u:plans", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_BACK_ID)
+    ])
+    return InlineKeyboardMarkup(rows)
+
+def product_plans_kb(product_id: int) -> InlineKeyboardMarkup:
+    rows = []
+    for p in plans_for_product(product_id, active_only=True):
+        name = str(p["title"] or "").strip() or str(p["product_title"] or "")
+        suffix = _plan_price_suffix(p)
+        if plan_has_no_expiry(p):
+            suffix += " • ♾"
+        rows.append([
+            user_button(
+                f"⚡ {name} • {money(p['price'])}{suffix}",
+                callback_data=f"u:plan:{p['id']}",
+                style="primary",
+                icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID,
+            )
+        ])
+    pr = get_product(product_id)
+    back_cat = str(pr["category_id"]) if pr and pr["category_id"] else "0"
+    rows.append([
+        user_button("↩️ بازگشت", callback_data=f"u:cat:{back_cat}", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_BACK_ID)
     ])
     return InlineKeyboardMarkup(rows)
 
@@ -439,11 +515,13 @@ def payment_kb(oid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 def payment_text(o) -> str:
+    exp_label = "بدون انقضا ♾" if order_has_no_expiry(o) else fmt_days(o['duration_days'] or 30)
+    vol_line = "" if order_is_manual(o) else f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
     head = (
         f"✅ <b>سفارش #{o['id']} با موفقیت ثبت شد</b>\n\n"
         f"📦 سرویس انتخابی: {esc(o['plan_title'])}\n"
-        f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
-        f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
+        f"📅 مدت اعتبار: {exp_label}\n"
+        f"{vol_line}"
         f"🧾 تاریخ ثبت سفارش: <b>{jalali_date(o['created_at'])}</b>\n"
         "⏳ اعتبار سرویس از زمان فعال‌سازی/تحویل شروع می‌شود.\n"
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
@@ -465,11 +543,13 @@ def payment_text(o) -> str:
     return head + "\n".join(body)
 
 def user_order_text(o) -> str:
+    exp_label = "بدون انقضا ♾" if order_has_no_expiry(o) else fmt_days(o['duration_days'] or 30)
+    vol_line = "" if order_is_manual(o) else f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
     s = (
         f"📦 <b>سفارش #{o['id']}</b>\n\n"
         f"⚡ {esc(o['plan_title'])}\n"
-        f"📅 مدت اعتبار: {fmt_days(o['duration_days'] or 30)}\n"
-        f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
+        f"📅 مدت اعتبار: {exp_label}\n"
+        f"{vol_line}"
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
         f"🎟 تخفیف: {money(o['discount_amount'])}\n"
         f"💰 مبلغ نهایی: <b>{money(o['final_amount'])}</b>\n"
@@ -491,6 +571,8 @@ def user_order_text(o) -> str:
             s += f"\n⏳ وضعیت اعتبار: <b>{service_state(o)}</b>"
             if rem:
                 s += f"\n⏱ باقی‌مانده: <b>{rem} روز</b>"
+    elif order_has_no_expiry(o):
+        s += "\n♾ اعتبار: بدون انقضا"
     if o["renew_parent_order_id"]:
         s += f"\n🔄 تمدید سرویس: <code>#{o['renew_parent_order_id']}</code>"
 
@@ -509,10 +591,10 @@ def user_order_text(o) -> str:
             f"\nکد هدیه: <code>{esc(gift['code'])}</code>"
         )
 
-    if o["status"] == COMPLETED and o["delivered_config"] and not int(o["is_gift"] or 0):
-        cfg = str(o["delivered_config"])
+    if o["status"] == COMPLETED and (o["delivered_config"] or o["delivered_file_id"]) and not int(o["is_gift"] or 0):
+        cfg = str(o["delivered_config"] or "")
         # Show regular configs/links directly in the order details.
-        if len(cfg) <= 1800:
+        if cfg and len(cfg) <= 1800:
             s += (
                 "\n\n🔐 <b>کانفیگ / لینک تحویل‌شده:</b>\n"
                 f"<code>{esc(cfg)}</code>"
@@ -678,7 +760,7 @@ def invoice_text(o) -> str:
         f"🎟 تخفیف: {money(o['discount_amount'])}\n"
         f"💰 مبلغ پرداختی: <b>{money(o['final_amount'])}</b>\n"
         f"🛒 تاریخ خرید: <b>{jalali_date(o['purchased_at'])}</b>\n"
-        f"📅 پایان اعتبار: <b>{jalali_date(o['expires_at'])}</b>\n"
+        f"📅 پایان اعتبار: {('<b>' + jalali_date(o['expires_at']) + '</b>') if o['expires_at'] else 'بدون انقضا ♾'}\n"
         f"📌 وضعیت: <b>{STATUS.get(o['status'], esc(o['status']))}</b>"
     )
 

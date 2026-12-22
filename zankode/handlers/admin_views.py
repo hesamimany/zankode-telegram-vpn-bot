@@ -309,16 +309,157 @@ async def render_order_admin(q, context, oid: int):
 
 async def render_plans_admin(q):
     rows = []
-    for p in all_plans():
+    for pr in list_products():
+        cat = f" • {pr['category_title']}" if pr["category_title"] else " • بدون دسته"
+        kind = PLAN_KINDS.get(str(pr["kind"] or "vpn"), str(pr["kind"] or ""))
         rows.append([InlineKeyboardButton(
-            f"{'✅' if p['is_active'] else '⛔'} #{p['id']} • {p['title']} • {money(p['price'])}",
-            callback_data=f"a:plan:{p['id']}"
+            f"{'✅' if pr['is_active'] else '⛔'} {pr['title']} • {kind}{cat}",
+            callback_data=f"a:product:{pr['id']}"
         )])
     rows += [
-        [InlineKeyboardButton("➕ افزودن پلن", callback_data="a:padd")],
+        [InlineKeyboardButton("🗂 دسته‌بندی‌ها", callback_data="a:cats")],
+        [InlineKeyboardButton("➕ افزودن محصول", callback_data="a:prodadd")],
         [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
     ]
-    await edit(q, "📦 <b>مدیریت پلن‌ها</b>", InlineKeyboardMarkup(rows))
+    await edit(
+        q,
+        "📦 <b>مدیریت محصولات و پلن‌ها</b>\n\n"
+        "هر محصول می‌تواند چند تنوع/پلن داشته باشد: VPN، لایسنس، اکانت یا هر سرویس دیگر.",
+        InlineKeyboardMarkup(rows)
+    )
+
+
+async def render_product_admin(q, product_id: int):
+    pr = get_product(product_id)
+    if not pr:
+        await answer(q, "محصول پیدا نشد.", True)
+        await render_plans_admin(q)
+        return
+    variants = plans_for_product(product_id, active_only=False)
+    rows = []
+    for p in variants:
+        mode = PROVISION_MODE_LABELS.get(str(p["provision_mode"] or "inventory"), "—")
+        name = str(p["title"] or "").strip() or "پیش‌فرض"
+        rows.append([InlineKeyboardButton(
+            f"{'✅' if p['is_active'] else '⛔'} {name} • {money(p['price'])} • {mode}",
+            callback_data=f"a:plan:{p['id']}"
+        )])
+    kind = str(pr["kind"] or "vpn")
+    cat = pr["category_title"] or "بدون دسته"
+    rows += [
+        [
+            InlineKeyboardButton("✏️ عنوان", callback_data=f"a:prodedit:{product_id}:title"),
+            InlineKeyboardButton("🏷 دسته", callback_data=f"a:prodcat:{product_id}"),
+        ],
+        [
+            InlineKeyboardButton("🧩 نوع", callback_data=f"a:prodkind:{product_id}"),
+            InlineKeyboardButton("📝 توضیحات", callback_data=f"a:prodedit:{product_id}:desc"),
+        ],
+        [InlineKeyboardButton("➕ افزودن تنوع/پلن", callback_data=f"a:prodaddplan:{product_id}")],
+        [InlineKeyboardButton(
+            "🔁 فعال/غیرفعال محصول",
+            callback_data=f"a:prodtoggle:{product_id}"
+        )],
+        [InlineKeyboardButton("↩️ محصولات", callback_data="a:plans")],
+    ]
+    await edit(
+        q,
+        f"🧩 <b>{esc(pr['title'])}</b>\n\n"
+        f"🧩 نوع: <b>{PLAN_KINDS.get(kind, kind)}</b>\n"
+        f"🏷 دسته: <b>{esc(cat)}</b>\n"
+        f"📝 {esc(pr['description'] or '—')}\n"
+        f"📌 {'فعال ✅' if pr['is_active'] else 'غیرفعال ⛔'}\n"
+        f"🔢 تعداد تنوع‌ها: <b>{len(variants)}</b>",
+        InlineKeyboardMarkup(rows)
+    )
+
+
+async def render_categories(q):
+    cats = list_plan_categories()
+    rows = [
+        [InlineKeyboardButton(
+            f"{'✅' if c['is_active'] else '⛔'} {c['title']}",
+            callback_data=f"a:cat:{c['id']}"
+        )]
+        for c in cats
+    ]
+    rows += [
+        [InlineKeyboardButton("➕ افزودن دسته‌بندی", callback_data="a:catadd")],
+        [InlineKeyboardButton("↩️ محصولات", callback_data="a:plans")],
+    ]
+    body = "🗂 <b>دسته‌بندی محصولات</b>\n\n"
+    body += "برای گروه‌بندی محصولات در فروشگاه، دسته بساز." if not cats else "روی هر دسته بزن تا ویرایش، جابه‌جایی یا حذف کنی."
+    await edit(q, body, InlineKeyboardMarkup(rows))
+
+
+async def render_category(q, cid: int):
+    cat = get_plan_category(cid)
+    if not cat:
+        await answer(q, "دسته پیدا نشد.", True)
+        await render_categories(q)
+        return
+    members = products_with_plans(active_only=False, category_id=int(cid))
+    await edit(
+        q,
+        f"🗂 <b>{esc(cat['title'])}</b>\n\n"
+        f"📌 {'فعال ✅' if cat['is_active'] else 'غیرفعال ⛔'}\n"
+        f"🧩 محصولات این دسته: <b>{len(members)}</b>",
+        InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("✏️ تغییر نام", callback_data=f"a:catedit:{cid}"),
+                InlineKeyboardButton("🔁 فعال/غیرفعال", callback_data=f"a:cattoggle:{cid}"),
+            ],
+            [
+                InlineKeyboardButton("⬆️ بالا", callback_data=f"a:catup:{cid}"),
+                InlineKeyboardButton("⬇️ پایین", callback_data=f"a:catdn:{cid}"),
+            ],
+            [InlineKeyboardButton("🗑 حذف دسته", callback_data=f"a:catdel:{cid}")],
+            [InlineKeyboardButton("↩️ دسته‌بندی‌ها", callback_data="a:cats")],
+        ])
+    )
+
+
+async def render_product_kind_picker(q, product_id: int):
+    pr = get_product(product_id)
+    if not pr:
+        await answer(q, "محصول پیدا نشد.", True)
+        return
+    rows = [
+        [InlineKeyboardButton(
+            ("✅ " if str(pr["kind"] or "") == key else "") + label,
+            callback_data=f"a:prodkindset:{product_id}:{key}"
+        )]
+        for key, label in PLAN_KINDS.items()
+    ]
+    rows.append([InlineKeyboardButton("↩️ محصول", callback_data=f"a:product:{product_id}")])
+    await edit(q, "🧩 <b>نوع محصول</b>\n\nنوع فقط برای دسته‌بندی نمایشی است؛ نحوه تحویل را «حالت تحویل» هر پلن تعیین می‌کند.", InlineKeyboardMarkup(rows))
+
+
+async def render_product_category_picker(q, product_id: int):
+    pr = get_product(product_id)
+    if not pr:
+        await answer(q, "محصول پیدا نشد.", True)
+        return
+    current = pr["category_id"]
+    rows = [[InlineKeyboardButton(
+        ("✅ " if current is None else "") + "بدون دسته",
+        callback_data=f"a:prodcatset:{product_id}:0"
+    )]]
+    for c in list_plan_categories():
+        rows.append([InlineKeyboardButton(
+            ("✅ " if current is not None and int(current) == int(c["id"]) else "") + c["title"],
+            callback_data=f"a:prodcatset:{product_id}:{c['id']}"
+        )])
+    rows.append([InlineKeyboardButton("↩️ محصول", callback_data=f"a:product:{product_id}")])
+    await edit(q, "🏷 <b>دسته‌بندی محصول</b>", InlineKeyboardMarkup(rows))
+
+
+async def render_add_product_category_picker(q):
+    rows = [[InlineKeyboardButton("بدون دسته", callback_data="a:prodadd:0")]]
+    for c in list_plan_categories(active_only=True):
+        rows.append([InlineKeyboardButton(c["title"], callback_data=f"a:prodadd:{c['id']}")])
+    rows.append([InlineKeyboardButton("↩️ محصولات", callback_data="a:plans")])
+    await edit(q, "🏷 <b>دسته‌بندی محصول جدید</b>", InlineKeyboardMarkup(rows))
 
 async def render_plan_stats(q, pid: int):
     s = plan_detailed_stats(pid)
@@ -351,18 +492,24 @@ async def render_stock(q):
     rows = []
     total = 0
     xui_n = 0
+    manual_n = 0
     for p in all_plans():
-        if plan_is_xui(p):
+        label_name = str(p["display_title"] or p["title"] or "")
+        if plan_is_manual(p):
+            manual_n += 1
+            label = f"✋ {label_name} • تحویل دستی"
+        elif plan_is_xui(p):
             xui_n += 1
-            label = f"🔌 {p['title']} • XUI"
+            label = f"🔌 {label_name} • XUI"
         else:
             n = stock_count(p["id"]); total += n
-            label = f"⚡ {p['title']} • {n}"
+            label = f"⚡ {label_name} • {n}"
         rows.append([InlineKeyboardButton(label, callback_data=f"a:stockp:{p['id']}")])
     rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
     await edit(
         q,
-        f"⚡ <b>انبار و تأمین سرویس</b>\n\nموجودی کانفیگ دستی: <b>{total}</b>\nپلن XUI خودکار: <b>{xui_n}</b>",
+        f"⚡ <b>انبار و تأمین سرویس</b>\n\nموجودی کانفیگ دستی: <b>{total}</b>\n"
+        f"پلن XUI خودکار: <b>{xui_n}</b>\nپلن تحویل دستی: <b>{manual_n}</b>",
         InlineKeyboardMarkup(rows)
     )
 
@@ -370,10 +517,23 @@ async def render_stock_plan(q, pid: int):
     p = get_plan(pid)
     if not p:
         return
+    plan_name = str(p["display_title"] or p["title"] or "")
+    if plan_is_manual(p):
+        await edit(
+            q,
+            f"✋ <b>{esc(plan_name)}</b>\n\n"
+            "این پلن تحویل دستی دارد: بعد از تأیید پرداخت، سفارش در کارت تحویل ادمین می‌آید "
+            "و متن یا فایل دلخواه (کانفیگ، کد، لایسنس، اکانت و…) ارسال می‌شود. انبار کانفیگ لازم ندارد.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("📦 تنظیم پلن", callback_data=f"a:plan:{pid}")],
+                [InlineKeyboardButton("🔙 انبار", callback_data="a:stock")],
+            ])
+        )
+        return
     if plan_is_xui(p):
         await edit(
             q,
-            f"🔌 <b>{esc(p['title'])}</b>\n\n"
+            f"🔌 <b>{esc(plan_name)}</b>\n\n"
             "این پلن از انبار دستی استفاده نمی‌کند و سرویس را مستقیم در 3X-UI می‌سازد.\n"
             f"🛰 Inbound IDs: <code>{esc(p['xui_inbound_ids'] or '—')}</code>\n"
             f"📊 حجم: <b>{ltr(fmt_gb(p['xui_traffic_gb']))}</b>\n"
@@ -387,7 +547,7 @@ async def render_stock_plan(q, pid: int):
         return
     await edit(
         q,
-        f"⚡ <b>{esc(p['title'])}</b>\n\n"
+        f"⚡ <b>{esc(plan_name)}</b>\n\n"
         f"موجودی آزاد: <b>{stock_count(pid)}</b>\n"
         f"تحویل خودکار: {'روشن ✅' if setting_on('auto_delivery') else 'خاموش ⛔'}",
         InlineKeyboardMarkup([
@@ -414,7 +574,7 @@ async def render_stock_items(q, pid: int, page: int):
     if not items:
         await edit(
             q,
-            f"👁 <b>کانفیگ‌های {esc(p['title'])}</b>\n\n📭 موجودی آزادی وجود ندارد.",
+            f"👁 <b>کانفیگ‌های {esc(p['display_title'] or p['title'])}</b>\n\n📭 موجودی آزادی وجود ندارد.",
             InlineKeyboardMarkup([
                 [InlineKeyboardButton("➕ افزودن موجودی", callback_data=f"a:stockadd:{pid}")],
                 [InlineKeyboardButton("↩️ موجودی پلن", callback_data=f"a:stockp:{pid}")],
@@ -439,7 +599,7 @@ async def render_stock_items(q, pid: int, page: int):
     rows.append([InlineKeyboardButton("↩️ موجودی پلن", callback_data=f"a:stockp:{pid}")])
     await edit(
         q,
-        f"👁 <b>کانفیگ‌های آزاد {esc(p['title'])}</b>\n"
+        f"👁 <b>کانفیگ‌های آزاد {esc(p['display_title'] or p['title'])}</b>\n"
         f"صفحه {page+1} • موجودی کل: <b>{stock_count(pid)}</b>\n\n"
         "برای دیدن کامل یا حذف، روی کانفیگ بزن:",
         InlineKeyboardMarkup(rows)
@@ -589,6 +749,14 @@ async def render_delivery_history_item(q, oid: int, page: int):
 
     delivery_type = "خودکار از موجودی ⚡" if r["auto_delivery"] else "تحویل دستی 📤"
     delivered_at = r["completed_at"] or r["updated_at"] or "—"
+    file_note = ""
+    if r["delivered_file_id"]:
+        ftype = "عکس" if str(r["delivered_file_type"] or "") == "photo" else "فایل"
+        file_note = f"\n📎 ضمیمه: <b>{ftype}</b>"
+    text_body = (
+        "🔐 <b>محتوا/توضیح تحویل‌شده:</b>\n"
+        f"<code>{esc(r['delivered_config'] or '—')}</code>"
+    ) if (r["delivered_config"] or not r["delivered_file_id"]) else "📎 بدون توضیح متنی"
 
     await edit(
         q,
@@ -600,9 +768,9 @@ async def render_delivery_history_item(q, oid: int, page: int):
         f"💰 مبلغ: <b>{money(r['final_amount'])}</b>\n"
         f"📤 نوع تحویل: <b>{delivery_type}</b>\n"
         f"🕘 تاریخ تحویل: <b>{esc(delivered_at)}</b>\n"
-        f"📅 تاریخ شمسی: <b>{jalali_date(delivered_at)}</b>\n\n"
-        "🔐 <b>کانفیگ تحویل‌شده:</b>\n"
-        f"<code>{esc(r['delivered_config'])}</code>",
+        f"📅 تاریخ شمسی: <b>{jalali_date(delivered_at)}</b>"
+        + file_note
+        + f"\n\n{text_body}",
         InlineKeyboardMarkup([
             [
                 InlineKeyboardButton(

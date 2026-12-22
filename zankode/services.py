@@ -144,7 +144,7 @@ async def notify_referral_qualified(
 
 async def check_low_stock(bot, pid: int):
     p = get_plan(pid)
-    if not p:
+    if not p or plan_is_manual(p):
         return
     threshold_raw = to_int(setting("low_stock_threshold", "3"))
     threshold = max(0, threshold_raw if threshold_raw is not None else 3)
@@ -162,7 +162,7 @@ async def check_low_stock(bot, pid: int):
             bot, CAP_STOCK,
             (
                 f"⚠️ <b>هشدار موجودی کم</b>\n\n"
-                f"📦 پلن: <b>{esc(p['title'])}</b>\n"
+                f"📦 پلن: <b>{esc(p['display_title'] or p['title'])}</b>\n"
                 f"⚡ موجودی فعلی: <b>{level}</b>\n"
                 f"📌 حد هشدار: <b>{threshold}</b>"
             ),
@@ -203,6 +203,7 @@ async def process_expiry_notifications(bot):
         gift = gift_for_order(int(o["id"])) if int(o["is_gift"] or 0) else None
         if gift and gift["status"] == "redeemed" and gift["recipient_user_id"]:
             target_uid = int(gift["recipient_user_id"])
+        renewable = bool(not int(o["is_gift"] or 0) and order_allows_renew(o))
         if exp <= n and not o["expired_notified_at"]:
             try:
                 await bot.send_message(
@@ -216,7 +217,7 @@ async def process_expiry_notifications(bot):
                     reply_markup=InlineKeyboardMarkup(
                         [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
                          [InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
-                        if int(o["is_gift"] or 0) else
+                        if not renewable else
                         [[InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")],
                          [InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
                     )
@@ -241,7 +242,7 @@ async def process_expiry_notifications(bot):
                     reply_markup=InlineKeyboardMarkup(
                         [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
                          [InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
-                        if int(o["is_gift"] or 0) else
+                        if not renewable else
                         [[InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")],
                          [InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
                     )
@@ -337,7 +338,7 @@ async def retry_staged_deliveries(app: Application):
     with db() as c:
         rows = c.execute(
             "SELECT id FROM orders WHERE status=? AND COALESCE(is_gift,0)=0 "
-            "AND delivered_config IS NOT NULL AND delivered_config<>'' "
+            "AND (COALESCE(delivered_config,'')<>'' OR COALESCE(delivered_file_id,'')<>'') "
             "AND COALESCE(delivery_attempts,0)<5 AND updated_at<=? "
             "ORDER BY updated_at,id LIMIT 10",
             (APPROVED, cutoff),
@@ -628,20 +629,78 @@ async def send_protected_credential(
     )
 
 
-async def send_config(context, uid: int, oid: int, plan_title: str, config: str) -> bool:
-    """Stage one credential, deliver it, then atomically activate the service."""
+async def send_delivery_payload(
+    bot,
+    uid: int,
+    heading_html: str,
+    text: str = "",
+    file_id: str = "",
+    file_type: str = "",
+    filename: str = "zankode_order.txt",
+    reply_markup=None,
+) -> None:
+    """Send one staged payload: text via protected credential, or a file with caption.
+
+    Manual products can hand over a photo/document (license file, account sheet)
+    with optional instructions. Long instructions that do not fit a caption are
+    sent as a second protected message right after the file.
+    """
+    text = str(text or "")
+    fid = str(file_id or "")
+    if not fid:
+        await send_protected_credential(
+            bot, uid, heading_html, text, filename, reply_markup=reply_markup
+        )
+        return
+    caption = heading_html
+    remainder = ""
+    if text:
+        candidate = f"{heading_html}\n\n<code>{esc(text)}</code>"
+        if len(candidate) <= 900:
+            caption = candidate
+        else:
+            remainder = text
+            caption = f"{heading_html}\n\n📎 فایل ضمیمه ارسال شد؛ توضیحات در پیام بعدی."
+    markup = None if remainder else reply_markup
+    if str(file_type or "").lower() == "photo":
+        await bot.send_photo(
+            uid, fid, caption=premium_html(caption), parse_mode="HTML",
+            protect_content=PROTECT_CONTENT, reply_markup=markup,
+        )
+    else:
+        await bot.send_document(
+            uid, fid, caption=premium_html(caption), parse_mode="HTML",
+            protect_content=PROTECT_CONTENT, reply_markup=markup,
+        )
+    if remainder:
+        await send_protected_credential(
+            bot, uid, "📄 <b>توضیحات سفارش</b>", remainder,
+            "zankode_order_notes.txt", reply_markup=reply_markup,
+        )
+
+
+async def send_config(
+    context, uid: int, oid: int, plan_title: str, config: str,
+    *, file_id: str = "", file_type: str = "",
+) -> bool:
+    """Stage one credential/payload, deliver it, then atomically activate the service."""
     try:
-        config = stage_delivery_config(oid, config)
+        payload = stage_delivery_payload(oid, config, file_id, file_type)
     except Exception:
         log.exception("credential staging failed order=%s", oid)
         return False
+    text = str(payload.get("text") or "")
+    fid = str(payload.get("file_id") or "")
+    ftype = str(payload.get("file_type") or "")
     try:
-        await send_protected_credential(
+        await send_delivery_payload(
             context.bot,
             uid,
             f"🎉 <b>سفارش #{oid} آماده شد</b>\n📦 {esc(plan_title)}",
-            config,
-            f"zankode_order_{oid}.txt",
+            text,
+            file_id=fid,
+            file_type=ftype,
+            filename=f"zankode_order_{oid}.txt",
         )
     except TelegramError:
         log.exception("config payload delivery failed order=%s", oid)
@@ -677,7 +736,7 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
     persisted = False
     for attempt in range(3):
         try:
-            persisted = finalize_service_delivery(oid, config, owner_uid=uid)
+            persisted = finalize_service_delivery(oid, text, owner_uid=uid)
             if persisted:
                 break
         except DATABASE_ERRORS:
@@ -728,7 +787,9 @@ async def send_config(context, uid: int, oid: int, plan_title: str, config: str)
 
     return True
 
-def finalize_gift_order(oid: int, config: Optional[str] = None) -> str:
+def finalize_gift_order(oid: int, config: Optional[str] = None,
+                        file_id: Optional[str] = None,
+                        file_type: Optional[str] = None) -> str:
     """Finalize the *purchase* of a gift without starting service validity.
 
     Inventory gifts may already carry a reserved credential. XUI gifts intentionally
@@ -773,9 +834,12 @@ def finalize_gift_order(oid: int, config: Optional[str] = None) -> str:
         n = now()
         cur = c.execute(
             "UPDATE orders SET delivered_config=CASE WHEN ? IS NULL THEN delivered_config ELSE ? END,"
+            "delivered_file_id=CASE WHEN ? IS NULL THEN delivered_file_id ELSE ? END,"
+            "delivered_file_type=CASE WHEN ? IS NULL THEN delivered_file_type ELSE ? END,"
             "status=?,purchased_at=COALESCE(purchased_at,approved_at,?),completed_at=COALESCE(completed_at,?),updated_at=? "
             "WHERE id=? AND status IN (?,?)",
-            (config, config, COMPLETED, n, n, n, oid, APPROVED, COMPLETED)
+            (config, config, file_id, file_id, file_type, file_type,
+             COMPLETED, n, n, n, oid, APPROVED, COMPLETED)
         )
         if cur.rowcount != 1:
             raise RuntimeError("gift order state changed concurrently")
@@ -787,12 +851,14 @@ def finalize_gift_order(oid: int, config: Optional[str] = None) -> str:
     finally:
         c.close()
 
-async def complete_gift_with_config(context, oid: int, config: Optional[str] = None) -> bool:
+async def complete_gift_with_config(context, oid: int, config: Optional[str] = None,
+                                    *, file_id: Optional[str] = None,
+                                    file_type: Optional[str] = None) -> bool:
     o = get_order(oid)
     if not o:
         return False
     try:
-        code = finalize_gift_order(oid, config)
+        code = finalize_gift_order(oid, config, file_id=file_id, file_type=file_type)
     except Exception:
         log.exception("gift critical finalization failed order=%s", oid)
         return False
@@ -880,7 +946,7 @@ async def _ensure_xui_for_order(xui: XUIClient, o, *, owner_uid: int):
     oid = int(o["id"])
     root_id = service_root_id(oid)
     _, target_expiry = prepare_service_activation(oid, owner_uid=owner_uid)
-    target_ms = int(target_expiry.timestamp() * 1000)
+    target_ms = int(target_expiry.timestamp() * 1000) if target_expiry else 0
     inbound_ids = order_xui_inbound_ids(o)
     if not inbound_ids:
         raise XUIError("Inbound ID برای این سفارش تعیین نشده است")
@@ -1057,6 +1123,8 @@ async def redeem_gift_service(context, gift_row, recipient_uid: int) -> bool:
         return False
 
     credential = str(o["delivered_config"] or "")
+    gift_file = str(o["delivered_file_id"] or "")
+    gift_file_type = str(o["delivered_file_type"] or "")
     try:
         if order_is_xui(o):
             xui = XUIClient()
@@ -1064,7 +1132,7 @@ async def redeem_gift_service(context, gift_row, recipient_uid: int) -> bool:
                 raise XUIError("اتصال 3X-UI برای فعال‌سازی هدیه تنظیم نشده است")
             email, sub_id = await _ensure_xui_for_order(xui, o, owner_uid=int(recipient_uid))
             credential = await _xui_credential(xui, sub_id, email)
-        if not credential:
+        if not credential and not gift_file:
             raise RuntimeError("credential for gift is not available")
 
         # Durable ownership first. If Telegram fails after this point, the recipient
@@ -1074,12 +1142,14 @@ async def redeem_gift_service(context, gift_row, recipient_uid: int) -> bool:
         audit(recipient_uid, "gift_redeem", f"gift={gid};order={oid}")
 
         try:
-            await send_protected_credential(
+            await send_delivery_payload(
                 context.bot,
                 int(recipient_uid),
                 "🎉 <b>هدیه شما فعال شد</b>\n" f"📦 {esc(o['plan_title'])}",
                 credential,
-                f"zankode_gift_{gid}.txt",
+                file_id=gift_file,
+                file_type=gift_file_type,
+                filename=f"zankode_gift_{gid}.txt",
                 reply_markup=main_kb(int(recipient_uid)),
             )
         except TelegramError:
@@ -1185,8 +1255,14 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
 
     # Crash/retry path: once a credential is staged it is the only credential that
     # may ever be delivered for this order, regardless of later stock/plan changes.
-    if o["delivered_config"] and not int(o["is_gift"] or 0):
-        delivered = await send_config(context, int(o["service_owner_user_id"] or o["user_id"]), oid, o["plan_title"], str(o["delivered_config"]))
+    staged_text = str(o["delivered_config"] or "")
+    staged_file = str(o["delivered_file_id"] or "")
+    if (staged_text or staged_file) and not int(o["is_gift"] or 0):
+        delivered = await send_config(
+            context, int(o["service_owner_user_id"] or o["user_id"]), oid,
+            o["plan_title"], staged_text,
+            file_id=staged_file, file_type=str(o["delivered_file_type"] or ""),
+        )
         if delivered:
             commit_stock_for_order(oid)
             await notify_referral_qualified(context, int(o["user_id"]), oid)
@@ -1198,7 +1274,9 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
             await notify_referral_qualified(context, int(o["user_id"]), oid)
         return delivered
 
-    if setting_on("auto_delivery") and o["plan_id"]:
+    # Manual/general products never draw from stock and never auto-deliver: the
+    # admin hand-fulfills each paid order (text, file, or any external product).
+    if not order_is_manual(o) and setting_on("auto_delivery") and o["plan_id"]:
         cfg = pop_stock(int(o["plan_id"]), oid)
         if cfg:
             if int(o["is_gift"] or 0):
