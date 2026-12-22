@@ -528,16 +528,29 @@ async def admin_action(update, context, a) -> bool:
         return True
 
     if name == "deliver":
-        if not m.text:
-            await m.reply_text("کانفیگ رو به صورت متن بفرست."); return True
+        text = (m.text or m.caption or "").strip()
+        file_id, file_type = "", ""
+        if getattr(m, "photo", None):
+            file_id, file_type = m.photo[-1].file_id, "photo"
+        elif getattr(m, "document", None):
+            file_id, file_type = m.document.file_id, "document"
+        if not text and not file_id:
+            await m.reply_text("متن، کانفیگ، کد یا فایل (عکس/سند) رو بفرست."); return True
         oid = to_int(payload)
         o = get_order(oid) if oid is not None else None
-        if not o or o["status"] != APPROVED:
+        if not o or oid is None or o["status"] != APPROVED:
             clear_action(aid); await m.reply_text("سفارش قابل تحویل نیست."); return True
+        oid = int(oid)
         if int(o["is_gift"] or 0):
-            ok = await complete_gift_with_config(context, oid, m.text.strip())
+            ok = await complete_gift_with_config(
+                context, oid, text or None,
+                file_id=file_id or None, file_type=file_type or None,
+            )
         else:
-            ok = await send_config(context, o["user_id"], oid, o["plan_title"], m.text.strip())
+            ok = await send_config(
+                context, o["user_id"], oid, o["plan_title"], text,
+                file_id=file_id, file_type=file_type,
+            )
         if ok:
             await resolve_admin_alerts(
                 context, "deliver", int(oid),
@@ -565,29 +578,123 @@ async def admin_action(update, context, a) -> bool:
     if name == "plan_add":
         if not m.text:
             return True
+        product_id = to_int(payload)
+        if product_id is None or not get_product(product_id):
+            clear_action(aid)
+            await m.reply_text("محصول پیدا نشد؛ از «محصولات» دوباره شروع کن.")
+            return True
         parts = [x.strip() for x in m.text.split("|")]
-        if len(parts) == 3:
-            title, price_s, desc = parts
+        desc = ""
+        if len(parts) == 2:
+            title, price_s = parts
             duration_s = "30"
+        elif len(parts) == 3:
+            if to_int(parts[2]) is not None:
+                title, price_s, duration_s = parts
+            else:
+                title, price_s, desc = parts
+                duration_s = "30"
         elif len(parts) == 4:
             title, price_s, duration_s, desc = parts
         else:
-            await m.reply_text("فرمت: عنوان | قیمت | مدت(روز) | توضیحات")
+            await m.reply_text("فرمت: عنوان تنوع | قیمت | مدت(روز) | توضیحات")
             return True
         price = to_int(price_s)
         duration = to_int(duration_s)
-        if not title or price is None or price < 0 or duration is None or not (1 <= duration <= 3650) or not desc:
-            await m.reply_text("اطلاعات معتبر نیست؛ مدت اعتبار باید بین ۱ تا ۳۶۵۰ روز باشد.")
+        if price is None or price < 0 or duration is None or not (1 <= duration <= 3650):
+            await m.reply_text("اطلاعات معتبر نیست؛ قیمت باید عدد و مدت اعتبار بین ۱ تا ۳۶۵۰ روز باشد.")
             return True
         n = now()
         with db() as c:
             c.execute(
-                "INSERT INTO plans(title,price,description,duration_days,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-                (title[:100], price, desc[:1000], duration, n, n)
+                "INSERT INTO plans(title,price,description,duration_days,product_id,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (title[:100], price, desc[:1000], duration, int(product_id), n, n)
             )
         clear_action(aid)
-        audit(aid, "plan_add", f"{title}:{duration}d")
-        await m.reply_text("✅ پلن ساخته شد.", reply_markup=admin_kb(aid))
+        audit(aid, "plan_add", f"product={product_id}:{title}:{duration}d")
+        await m.reply_text("✅ تنوع/پلن ساخته شد.", reply_markup=admin_kb(aid))
+        return True
+
+    if name == "product_add":
+        if not m.text:
+            return True
+        parts = [x.strip() for x in m.text.split("|")]
+        title = parts[0] if parts else ""
+        desc = parts[1] if len(parts) > 1 else ""
+        if not title:
+            await m.reply_text("فرمت: عنوان محصول | توضیحات (توضیحات اختیاری)")
+            return True
+        category_id = to_int(payload) or None
+        pid = create_product(title, category_id=category_id, kind="vpn", description=desc)
+        clear_action(aid)
+        audit(aid, "product_add", f"{pid}:{title}")
+        await m.reply_text(
+            "✅ محصول ساخته شد. حالا نوع، دسته و پلن‌ها را تنظیم کن.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧩 مدیریت محصول", callback_data=f"a:product:{pid}")],
+                [InlineKeyboardButton("🛡 پنل مدیریت", callback_data="a:panel")],
+            ]),
+        )
+        return True
+
+    if name in ("product_edit_title", "product_edit_desc"):
+        if not m.text:
+            return True
+        pid = to_int(payload)
+        if pid is None or not get_product(pid):
+            clear_action(aid)
+            await m.reply_text("محصول پیدا نشد.")
+            return True
+        value = m.text.strip()
+        if name == "product_edit_title":
+            update_product(pid, title=value[:200])
+        else:
+            update_product(pid, description=value[:2000])
+        clear_action(aid)
+        audit(aid, "product_edit", f"{pid}:{name}")
+        await m.reply_text(
+            "✅ محصول ویرایش شد.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🧩 مدیریت محصول", callback_data=f"a:product:{pid}")],
+            ]),
+        )
+        return True
+
+    if name == "cat_add":
+        if not m.text:
+            return True
+        title = m.text.strip()
+        if not title:
+            return True
+        cid = create_plan_category(title)
+        clear_action(aid)
+        audit(aid, "category_add", f"{cid}:{title[:80]}")
+        await m.reply_text(
+            "✅ دسته‌بندی ساخته شد.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗂 دسته‌بندی‌ها", callback_data="a:cats")],
+            ]),
+        )
+        return True
+
+    if name == "cat_edit":
+        if not m.text:
+            return True
+        cid = to_int(payload)
+        if cid is None or not get_plan_category(cid):
+            clear_action(aid)
+            await m.reply_text("دسته‌بندی پیدا نشد.")
+            return True
+        update_plan_category(cid, title=m.text.strip()[:100])
+        clear_action(aid)
+        audit(aid, "category_edit", f"{cid}")
+        await m.reply_text(
+            "✅ دسته‌بندی ویرایش شد.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🗂 دسته‌بندی‌ها", callback_data="a:cats")],
+            ]),
+        )
         return True
 
     if name == "plan_bulk_inbounds":
@@ -608,7 +715,7 @@ async def admin_action(update, context, a) -> bool:
         clear_action(aid)
         await m.reply_text(
             "🛰 <b>تأیید اعمال گروهی Inbound</b>\n\n"
-            f"📦 {esc(p['title'])}\n"
+            f"📦 {esc(p['display_title'] or p['title'])}\n"
             f"🛰 Inbound جدید: <code>{esc(','.join(str(x) for x in ids))}</code>\n"
             f"👥 سرویس‌های متأثر: <b>{count}</b>\n\n"
             "اینباندهای قبلی از این کلاینت‌ها جدا می‌شوند و اینباند جدید اضافه می‌شود. "

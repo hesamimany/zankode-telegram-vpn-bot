@@ -43,6 +43,38 @@ def ensure_column(c, table: str, column: str, ddl: str):
     if column not in cols:
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
+def _backfill_products(c) -> None:
+    """Give every pre-catalog plan a product row so the two-level model is total.
+
+    Legacy plans keep their old title/description; those move to the product and
+    the plan keeps an empty variant label. Idempotent: only plans with no
+    product_id are touched, so plans created directly by old code paths stay
+    readable through the display-title fallback.
+    """
+    rows = c.execute(
+        "SELECT id,title,description,is_active,created_at FROM plans "
+        "WHERE product_id IS NULL ORDER BY id"
+    ).fetchall()
+    for r in rows:
+        n = now()
+        created = r["created_at"] or n
+        product_id = _insert_returning_id(
+            c,
+            "INSERT INTO products(title,category_id,kind,description,is_active,sort_order,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?)",
+            (
+                str(r["title"] or "")[:200], None, "vpn",
+                str(r["description"] or "")[:2000],
+                1 if r["is_active"] is None else int(r["is_active"]),
+                int(r["id"]), created, n,
+            ),
+        )
+        c.execute(
+            "UPDATE plans SET product_id=?,updated_at=? WHERE id=?",
+            (product_id, n, int(r["id"])),
+        )
+
+
 def _migrate_test_claims_nullable(c: sqlite3.Connection) -> None:
     """Allow xui-mode test claims, which have no inventory row.
 
@@ -191,7 +223,30 @@ def init_db():
             stock_limit INTEGER NOT NULL DEFAULT 0,
             is_active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            product_id INTEGER,
+            no_expiry INTEGER NOT NULL DEFAULT 0,
+            allow_renew INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE IF NOT EXISTS plan_categories(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS products(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            category_id INTEGER,
+            kind TEXT NOT NULL DEFAULT 'vpn',
+            description TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(category_id) REFERENCES plan_categories(id) ON DELETE SET NULL
         );
         CREATE TABLE IF NOT EXISTS inventory(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -268,7 +323,10 @@ def init_db():
             expired_notified_at TEXT,
             receipt_unique_id TEXT,
             delivered_config TEXT,
+            delivered_file_id TEXT,
+            delivered_file_type TEXT,
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
+            no_expiry_snapshot INTEGER NOT NULL DEFAULT 0,
             is_gift INTEGER NOT NULL DEFAULT 0,
             payer_card TEXT,
             payer_card_bank TEXT,
@@ -545,6 +603,9 @@ def init_db():
         ensure_column(c, "plans", "xui_traffic_gb", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "plans", "xui_ip_limit", "INTEGER NOT NULL DEFAULT 1")
         ensure_column(c, "plans", "stock_limit", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(c, "plans", "product_id", "INTEGER")
+        ensure_column(c, "plans", "no_expiry", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(c, "plans", "allow_renew", "INTEGER NOT NULL DEFAULT 1")
         ensure_column(c, "orders", "duration_days", "INTEGER NOT NULL DEFAULT 30")
         ensure_column(c, "orders", "purchased_at", "TEXT")
         ensure_column(c, "orders", "service_activated_at", "TEXT")
@@ -562,6 +623,9 @@ def init_db():
         ensure_column(c, "orders", "expired_notified_at", "TEXT")
         ensure_column(c, "orders", "receipt_unique_id", "TEXT")
         ensure_column(c, "orders", "delivered_config", "TEXT")
+        ensure_column(c, "orders", "delivered_file_id", "TEXT")
+        ensure_column(c, "orders", "delivered_file_type", "TEXT")
+        ensure_column(c, "orders", "no_expiry_snapshot", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "orders", "delivery_attempts", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "users", "test_review_required", "INTEGER NOT NULL DEFAULT 0")
         ensure_column(c, "users", "test_review_reason", "TEXT")
@@ -850,6 +914,9 @@ def init_db():
                 "expires_at=COALESCE(expires_at,?),time_source=COALESCE(time_source,?) WHERE id=?",
                 (db_dt(pdt), db_dt(pdt), db_dt(exp), "legacy", row["id"])
             )
+
+        # Two-level catalog: existing plans become one product each.
+        _backfill_products(c)
 
     try:
         if os.name != "nt":
@@ -1422,7 +1489,8 @@ def reserve_gift_redeem(uid: int, code: str):
     try:
         c.execute("BEGIN IMMEDIATE")
         g = c.execute(
-            "SELECT g.*,o.delivered_config,o.plan_title,o.status order_status,o.provision_mode_snapshot,"
+            "SELECT g.*,o.delivered_config,o.delivered_file_id,o.delivered_file_type,o.plan_title,"
+            "o.status order_status,o.provision_mode_snapshot,"
             "o.xui_inbound_ids_snapshot,o.xui_traffic_gb_snapshot,o.xui_ip_limit_snapshot,o.duration_days "
             "FROM gift_codes g JOIN orders o ON o.id=g.order_id "
             "WHERE g.code=? COLLATE NOCASE", (code.strip(),)
@@ -1431,7 +1499,7 @@ def reserve_gift_redeem(uid: int, code: str):
             c.rollback()
             return None
         is_xui = str(g["provision_mode_snapshot"] or "inventory").lower() == "xui"
-        if not is_xui and not g["delivered_config"]:
+        if not is_xui and not g["delivered_config"] and not g["delivered_file_id"]:
             c.rollback()
             return None
         status = str(g["status"] or "")
@@ -1450,7 +1518,8 @@ def reserve_gift_redeem(uid: int, code: str):
             return None
         c.commit()
         return c.execute(
-            "SELECT g.*,o.delivered_config,o.plan_title,o.status order_status,o.provision_mode_snapshot,"
+            "SELECT g.*,o.delivered_config,o.delivered_file_id,o.delivered_file_type,o.plan_title,"
+            "o.status order_status,o.provision_mode_snapshot,"
             "o.xui_inbound_ids_snapshot,o.xui_traffic_gb_snapshot,o.xui_ip_limit_snapshot,o.duration_days "
             "FROM gift_codes g JOIN orders o ON o.id=g.order_id WHERE g.id=?",
             (g["id"],),
@@ -1485,7 +1554,8 @@ def recover_incomplete_gift_redemptions() -> int:
         cur = c.execute(
             "UPDATE gift_codes SET status='redeemed',redeemed_at=COALESCE(redeemed_at,?) "
             "WHERE status='redeeming' AND recipient_user_id IS NOT NULL "
-            "AND EXISTS(SELECT 1 FROM orders o WHERE o.id=gift_codes.order_id AND o.delivered_config IS NOT NULL AND o.delivered_config<>'')",
+            "AND EXISTS(SELECT 1 FROM orders o WHERE o.id=gift_codes.order_id AND "
+            "(COALESCE(o.delivered_config,'')<>'' OR COALESCE(o.delivered_file_id,'')<>''))",
             (now(),)
         )
         return int(cur.rowcount or 0)
@@ -1494,7 +1564,8 @@ def recover_incomplete_gift_redemptions() -> int:
 def received_gifts(uid: int):
     with db() as c:
         return c.execute(
-            "SELECT g.*,o.plan_title,o.expires_at,o.delivered_config,o.id order_id,xs.remote_status AS xui_remote_status "
+            "SELECT g.*,o.plan_title,o.expires_at,o.delivered_config,o.delivered_file_id,o.delivered_file_type,"
+            "o.id order_id,xs.remote_status AS xui_remote_status "
             "FROM gift_codes g JOIN orders o ON o.id=g.order_id "
             "LEFT JOIN xui_services xs ON xs.order_id=COALESCE(o.service_root_order_id,o.id) "
             "WHERE g.recipient_user_id=? AND g.status='redeemed' ORDER BY g.redeemed_at DESC",
@@ -1504,7 +1575,8 @@ def received_gifts(uid: int):
 def received_gift(gid: int, uid: int):
     with db() as c:
         return c.execute(
-            "SELECT g.*,o.plan_title,o.expires_at,o.delivered_config,o.id order_id,xs.remote_status AS xui_remote_status "
+            "SELECT g.*,o.plan_title,o.expires_at,o.delivered_config,o.delivered_file_id,o.delivered_file_type,"
+            "o.id order_id,xs.remote_status AS xui_remote_status "
             "FROM gift_codes g JOIN orders o ON o.id=g.order_id "
             "LEFT JOIN xui_services xs ON xs.order_id=COALESCE(o.service_root_order_id,o.id) "
             "WHERE g.id=? AND g.recipient_user_id=? AND g.status='redeemed'",
@@ -1606,7 +1678,7 @@ def notification_counts() -> dict[str, int]:
                 "AND expires_at>? AND expires_at<=?", (COMPLETED, n, soon)
             ).fetchone()[0]),
             "low_plans": int(c.execute(
-                "SELECT COUNT(*) FROM plans p WHERE p.is_active=1 AND COALESCE(p.provision_mode,'inventory')<>'xui' AND (SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='available')<=?",
+                "SELECT COUNT(*) FROM plans p WHERE p.is_active=1 AND COALESCE(p.provision_mode,'inventory')='inventory' AND (SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='available')<=?",
                 (threshold,)
             ).fetchone()[0]),
             "test_stock": int(c.execute("SELECT COUNT(*) FROM test_inventory WHERE status='available'").fetchone()[0]),
@@ -1710,17 +1782,274 @@ def get_action(uid: int):
         return None
     return r
 
+def _row_get(row, key: str, default=None):
+    """Read a column from a dict, Row or raw sqlite3.Row without raising."""
+    if row is None:
+        return default
+    if isinstance(row, dict):
+        return row.get(key, default)
+    try:
+        if key in row.keys():
+            return row[key]
+    except Exception:
+        pass
+    return default
+
+
+_PLAN_FROM_SQL = (
+    "FROM plans p "
+    "LEFT JOIN products pr ON pr.id=p.product_id "
+    "LEFT JOIN plan_categories pc ON pc.id=pr.category_id "
+)
+_PLAN_TITLE_SQL = (
+    "CASE "
+    "WHEN pr.title IS NOT NULL AND pr.title<>'' "
+    "AND (p.title IS NULL OR p.title='' OR p.title=pr.title) THEN pr.title "
+    "WHEN pr.title IS NOT NULL AND pr.title<>'' THEN pr.title || ' — ' || p.title "
+    "ELSE p.title END AS display_title"
+)
+_PLAN_COLS_SQL = (
+    "p.*, pr.title AS product_title, pr.description AS product_description, "
+    "pr.kind AS product_kind, pr.category_id AS product_category_id, "
+    "pr.is_active AS product_is_active, pr.sort_order AS product_sort_order, "
+    "pc.title AS category_title, " + _PLAN_TITLE_SQL
+)
+_PLAN_ORDER_SQL = "ORDER BY COALESCE(pr.sort_order, 999999), COALESCE(pr.id, 0), p.id"
+
+
 def active_plans():
     with db() as c:
-        return c.execute("SELECT * FROM plans WHERE is_active=1 ORDER BY id").fetchall()
+        return c.execute(
+            f"SELECT {_PLAN_COLS_SQL} {_PLAN_FROM_SQL} "
+            "WHERE p.is_active=1 AND (p.product_id IS NULL OR COALESCE(pr.is_active,1)=1) "
+            + _PLAN_ORDER_SQL
+        ).fetchall()
 
 def all_plans():
     with db() as c:
-        return c.execute("SELECT * FROM plans ORDER BY id").fetchall()
+        return c.execute(
+            f"SELECT {_PLAN_COLS_SQL} {_PLAN_FROM_SQL} " + _PLAN_ORDER_SQL
+        ).fetchall()
 
 def get_plan(pid: int):
     with db() as c:
-        return c.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
+        return c.execute(
+            f"SELECT {_PLAN_COLS_SQL} {_PLAN_FROM_SQL} WHERE p.id=?",
+            (int(pid),),
+        ).fetchone()
+
+def plan_display_title(plan) -> str:
+    """Human title of a plan = product title + optional variant label."""
+    if not plan:
+        return ""
+    title = str(_row_get(plan, "title", "") or "")
+    product_title = str(_row_get(plan, "product_title", "") or "")
+    if not product_title and _row_get(plan, "product_id"):
+        pr = get_product(int(_row_get(plan, "product_id")))
+        product_title = str(pr["title"] or "") if pr else ""
+    if product_title and title and title != product_title:
+        return f"{product_title} — {title}"
+    return product_title or title
+
+
+# ----------------------- Catalog: categories & products -----------------------
+
+def list_plan_categories(active_only: bool = False):
+    with db() as c:
+        where = " WHERE is_active=1" if active_only else ""
+        return c.execute(
+            f"SELECT * FROM plan_categories{where} ORDER BY sort_order, id"
+        ).fetchall()
+
+def get_plan_category(cid: int):
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM plan_categories WHERE id=?", (int(cid),)
+        ).fetchone()
+
+def create_plan_category(title: str) -> int:
+    n = now()
+    with db() as c:
+        row = c.execute(
+            "SELECT COALESCE(MAX(sort_order),0) m FROM plan_categories"
+        ).fetchone()
+        sort_order = int(row["m"] or 0) + 1
+        return _insert_returning_id(
+            c,
+            "INSERT INTO plan_categories(title,sort_order,is_active,created_at,updated_at) "
+            "VALUES(?,?,1,?,?)",
+            (str(title)[:100], sort_order, n, n),
+        )
+
+def update_plan_category(cid: int, *, title: Optional[str] = None,
+                         is_active: Optional[int] = None,
+                         sort_order: Optional[int] = None) -> bool:
+    fields, vals = [], []
+    if title is not None:
+        fields.append("title=?"); vals.append(str(title)[:100])
+    if is_active is not None:
+        fields.append("is_active=?"); vals.append(1 if is_active else 0)
+    if sort_order is not None:
+        fields.append("sort_order=?"); vals.append(int(sort_order))
+    if not fields:
+        return False
+    fields.append("updated_at=?"); vals.append(now())
+    vals.append(int(cid))
+    with db() as c:
+        cur = c.execute(
+            f"UPDATE plan_categories SET {', '.join(fields)} WHERE id=?", vals
+        )
+        return cur.rowcount > 0
+
+def delete_plan_category(cid: int) -> bool:
+    with db() as c:
+        c.execute("UPDATE products SET category_id=NULL,updated_at=? WHERE category_id=?",
+                  (now(), int(cid)))
+        cur = c.execute("DELETE FROM plan_categories WHERE id=?", (int(cid),))
+        return cur.rowcount > 0
+
+def move_plan_category(cid: int, direction: int) -> bool:
+    """Swap sort_order with the neighbouring category (direction -1 up, +1 down)."""
+    items = list_plan_categories()
+    idx = next((i for i, r in enumerate(items) if int(r["id"]) == int(cid)), None)
+    if idx is None:
+        return False
+    other = idx + (1 if direction > 0 else -1)
+    if other < 0 or other >= len(items):
+        return False
+    n = now()
+    # Normalize first so equal sort_order values still swap deterministically.
+    order = [int(r["id"]) for r in items]
+    order[idx], order[other] = order[other], order[idx]
+    with db() as c:
+        for pos, row_id in enumerate(order, start=1):
+            c.execute(
+                "UPDATE plan_categories SET sort_order=?,updated_at=? WHERE id=?",
+                (pos, n, row_id),
+            )
+    return True
+
+
+def list_products(active_only: bool = False, category_id: Optional[int] = None):
+    where, params = [], []
+    if active_only:
+        where.append("pr.is_active=1")
+    if category_id == 0:
+        where.append("pr.category_id IS NULL")
+    elif category_id is not None:
+        where.append("pr.category_id=?")
+        params.append(int(category_id))
+    sql = (
+        "SELECT pr.*, pc.title AS category_title "
+        "FROM products pr LEFT JOIN plan_categories pc ON pc.id=pr.category_id "
+        + ("WHERE " + " AND ".join(where) + " " if where else "")
+        + "ORDER BY pr.sort_order, pr.id"
+    )
+    with db() as c:
+        return c.execute(sql, params).fetchall()
+
+def get_product(pid: int):
+    with db() as c:
+        return c.execute(
+            "SELECT pr.*, pc.title AS category_title "
+            "FROM products pr LEFT JOIN plan_categories pc ON pc.id=pr.category_id "
+            "WHERE pr.id=?",
+            (int(pid),),
+        ).fetchone()
+
+def create_product(title: str, *, category_id: Optional[int] = None,
+                   kind: str = "vpn", description: str = "") -> int:
+    n = now()
+    kind = kind if kind in PLAN_KINDS else "vpn"
+    with db() as c:
+        row = c.execute("SELECT COALESCE(MAX(sort_order),0) m FROM products").fetchone()
+        sort_order = int(row["m"] or 0) + 1
+        return _insert_returning_id(
+            c,
+            "INSERT INTO products(title,category_id,kind,description,is_active,sort_order,created_at,updated_at) "
+            "VALUES(?,?,?,?,1,?,?,?)",
+            (str(title)[:200], category_id, kind, str(description or "")[:2000], sort_order, n, n),
+        )
+
+def update_product(pid: int, *, title: Optional[str] = None,
+                   category_id="keep",
+                   kind: Optional[str] = None,
+                   description: Optional[str] = None,
+                   is_active: Optional[int] = None) -> bool:
+    fields, vals = [], []
+    if title is not None:
+        fields.append("title=?"); vals.append(str(title)[:200])
+    if category_id != "keep":
+        fields.append("category_id=?"); vals.append(int(category_id) if category_id else None)
+    if kind is not None:
+        fields.append("kind=?"); vals.append(kind if kind in PLAN_KINDS else "vpn")
+    if description is not None:
+        fields.append("description=?"); vals.append(str(description)[:2000])
+    if is_active is not None:
+        fields.append("is_active=?"); vals.append(1 if is_active else 0)
+    if not fields:
+        return False
+    fields.append("updated_at=?"); vals.append(now())
+    vals.append(int(pid))
+    with db() as c:
+        cur = c.execute(f"UPDATE products SET {', '.join(fields)} WHERE id=?", vals)
+        return cur.rowcount > 0
+
+def products_with_plans(active_only: bool = True, category_id: Optional[int] = None):
+    """Products that have at least one active plan, ordered for the catalog."""
+    where: list[str] = []
+    if active_only:
+        where.append("pr.is_active=1")
+    params: list[Any] = []
+    if category_id == 0:
+        where.append("pr.category_id IS NULL")
+    elif category_id is not None:
+        where.append("pr.category_id=?")
+        params.append(int(category_id))
+    where_sql = ("WHERE " + " AND ".join(where) + " ") if where else "WHERE "
+    with db() as c:
+        return c.execute(
+            "SELECT pr.*, pc.title AS category_title, "
+            "(SELECT COUNT(*) FROM plans p WHERE p.product_id=pr.id AND p.is_active=1) plan_count "
+            "FROM products pr LEFT JOIN plan_categories pc ON pc.id=pr.category_id "
+            + where_sql +
+            "AND EXISTS(SELECT 1 FROM plans p WHERE p.product_id=pr.id AND p.is_active=1) "
+            "ORDER BY pr.sort_order, pr.id",
+            params,
+        ).fetchall()
+
+def plans_for_product(product_id: int, active_only: bool = True):
+    where = ["p.product_id=?"]
+    if active_only:
+        where.append("p.is_active=1")
+    with db() as c:
+        return c.execute(
+            f"SELECT {_PLAN_COLS_SQL} {_PLAN_FROM_SQL} WHERE " + " AND ".join(where) +
+            " ORDER BY p.price, p.id",
+            (int(product_id),),
+        ).fetchall()
+
+def orphan_active_plans():
+    """Active plans not attached to any product (legacy/manual inserts)."""
+    with db() as c:
+        return c.execute(
+            f"SELECT {_PLAN_COLS_SQL} {_PLAN_FROM_SQL} "
+            "WHERE p.is_active=1 AND p.product_id IS NULL ORDER BY p.id"
+        ).fetchall()
+
+def catalog_categories():
+    """Active categories plus uncategorized products for the user catalog."""
+    cats = list_plan_categories(active_only=True)
+    out = []
+    for cat in cats:
+        items = products_with_plans(active_only=True, category_id=int(cat["id"]))
+        if items:
+            out.append({"id": int(cat["id"]), "title": str(cat["title"]), "products": items})
+    loose = products_with_plans(active_only=True, category_id=0)
+    if loose:
+        out.append({"id": 0, "title": "سایر", "products": loose})
+    return out
+
 
 def parse_inbound_ids(value: str) -> list[int]:
     out: list[int] = []
@@ -1732,6 +2061,17 @@ def parse_inbound_ids(value: str) -> list[int]:
 
 def plan_is_xui(plan) -> bool:
     return bool(plan and str(plan["provision_mode"] or "inventory").lower() == "xui")
+
+def plan_is_manual(plan) -> bool:
+    return bool(plan and str(_row_get(plan, "provision_mode", "inventory") or "inventory").lower() == "manual")
+
+def plan_allows_renew(plan) -> bool:
+    """Renewal switch: default 1 so every pre-existing plan keeps renewing."""
+    value = _row_get(plan, "allow_renew", 1)
+    return bool(1 if value is None else int(value))
+
+def plan_has_no_expiry(plan) -> bool:
+    return bool(int(_row_get(plan, "no_expiry", 0) or 0))
 
 def xui_service_for_order(oid: int):
     root_id = service_root_id(int(oid))
@@ -2263,7 +2603,7 @@ def search_config_records(term: str, limit: int = 20) -> list[dict[str, Any]]:
 def plan_detailed_stats(pid: int):
     with db() as c:
         return c.execute(
-            "SELECT p.id,p.title,p.price,p.duration_days,"
+            "SELECT p.id," + _PLAN_TITLE_SQL.replace(" AS display_title", " AS title") + ",p.price,p.duration_days,"
             "(SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='available') available_n,"
             "(SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='reserved') reserved_n,"
             "(SELECT COUNT(*) FROM inventory i WHERE i.plan_id=p.id AND i.status='used') used_n,"
@@ -2272,7 +2612,7 @@ def plan_detailed_stats(pid: int):
             "(SELECT COALESCE(SUM(o.final_amount),0) FROM orders o WHERE o.plan_id=p.id AND o.status=?) revenue,"
             "(SELECT COUNT(*) FROM orders o WHERE o.plan_id=p.id AND o.status=? AND o.renew_parent_order_id IS NOT NULL) renewals_n,"
             "(SELECT MAX(o.completed_at) FROM orders o WHERE o.plan_id=p.id AND o.status=?) last_sale "
-            "FROM plans p WHERE p.id=?",
+            + _PLAN_FROM_SQL + "WHERE p.id=?",
             (COMPLETED, COMPLETED, COMPLETED, COMPLETED, COMPLETED, pid)
         ).fetchone()
 
@@ -2282,10 +2622,11 @@ def delivery_history_rows(page: int, per_page: int = 10):
     with db() as c:
         return c.execute(
             "SELECT o.id order_id,o.user_id,o.plan_id,o.plan_title,o.delivered_config,"
+            "o.delivered_file_id,o.delivered_file_type,"
             "o.completed_at,o.updated_at,u.full_name,u.username,"
             "EXISTS(SELECT 1 FROM inventory i WHERE i.order_id=o.id AND i.status='used') auto_delivery "
             "FROM orders o JOIN users u ON u.user_id=o.user_id "
-            "WHERE o.status=? AND o.delivered_config IS NOT NULL AND o.delivered_config<>'' "
+            "WHERE o.status=? AND (COALESCE(o.delivered_config,'')<>'' OR COALESCE(o.delivered_file_id,'')<>'') "
             "ORDER BY COALESCE(o.completed_at,o.updated_at) DESC,o.id DESC "
             "LIMIT ? OFFSET ?",
             (COMPLETED, per_page + 1, off)
@@ -2295,10 +2636,11 @@ def delivery_history_item(oid: int):
     with db() as c:
         return c.execute(
             "SELECT o.id order_id,o.user_id,o.plan_id,o.plan_title,o.delivered_config,"
+            "o.delivered_file_id,o.delivered_file_type,"
             "o.completed_at,o.updated_at,o.final_amount,u.full_name,u.username,"
             "EXISTS(SELECT 1 FROM inventory i WHERE i.order_id=o.id AND i.status='used') auto_delivery "
             "FROM orders o JOIN users u ON u.user_id=o.user_id "
-            "WHERE o.id=? AND o.status=? AND o.delivered_config IS NOT NULL AND o.delivered_config<>''",
+            "WHERE o.id=? AND o.status=? AND (COALESCE(o.delivered_config,'')<>'' OR COALESCE(o.delivered_file_id,'')<>'')",
             (oid, COMPLETED)
         ).fetchone()
 
@@ -2395,6 +2737,23 @@ def order_is_xui(o) -> bool:
     return order_provision_mode(o) == "xui"
 
 
+def order_is_manual(o) -> bool:
+    return order_provision_mode(o) == "manual"
+
+
+def order_allows_renew(o) -> bool:
+    """Whether the order's plan (or snapshot) permits renewal."""
+    if not o:
+        return False
+    pid = _row_get(o, "plan_id", None)
+    plan = get_plan(int(pid)) if pid else None
+    if plan:
+        return plan_allows_renew(plan)
+    # Plan deleted: prefer the snapshotted behavior (manual products are usually
+    # one-off; keep renewal allowed only for legacy plans with no snapshot).
+    return True
+
+
 def order_xui_inbound_ids(o) -> list[int]:
     if not o:
         return []
@@ -2431,23 +2790,39 @@ def mark_order_paid(oid: int, *, approved_at: Optional[datetime] = None, source:
         return cur.rowcount == 1
 
 
+def order_has_no_expiry(o) -> bool:
+    """Order-level no-expiry snapshot; falls back to the plan for legacy rows."""
+    if not o:
+        return False
+    snap = _row_get(o, "no_expiry_snapshot", None)
+    if snap is not None:
+        return bool(int(snap or 0))
+    pid = _row_get(o, "plan_id", None)
+    plan = get_plan(int(pid)) if pid else None
+    return plan_has_no_expiry(plan)
+
+
 def _activation_window_in_tx(c: sqlite3.Connection, o, *, owner_uid: Optional[int], activation_dt: Optional[datetime]):
-    """Prepare a deterministic service window inside an existing transaction."""
+    """Prepare a deterministic service window inside an existing transaction.
+
+    Returns (activation, expiry); expiry is None for no-expiry orders.
+    """
+    no_expiry = order_has_no_expiry(o)
     activation = parse_db_dt(o["service_activated_at"]) if o["service_activated_at"] else None
     expiry = parse_db_dt(o["expires_at"]) if o["expires_at"] else None
-    if activation and expiry:
-        return activation, expiry
+    if activation and (expiry or no_expiry):
+        return activation, (None if no_expiry else expiry)
 
     activation = (activation_dt or iran_now()).replace(microsecond=0)
     duration = max(0.5, float(o["duration_days"] or 30))
     root_id = int(o["service_root_order_id"] or o["id"])
     base = activation
-    if int(o["renew_parent_order_id"] or 0) and root_id != int(o["id"]):
+    if not no_expiry and int(o["renew_parent_order_id"] or 0) and root_id != int(o["id"]):
         root = c.execute("SELECT expires_at FROM orders WHERE id=?", (root_id,)).fetchone()
         root_exp = parse_db_dt(root["expires_at"]) if root and root["expires_at"] else None
         if root_exp and root_exp > base:
             base = root_exp
-    expiry = base + timedelta(days=duration)
+    expiry = None if no_expiry else (base + timedelta(days=duration))
 
     if owner_uid is None:
         if o["service_owner_user_id"]:
@@ -2459,7 +2834,7 @@ def _activation_window_in_tx(c: sqlite3.Connection, o, *, owner_uid: Optional[in
     c.execute(
         "UPDATE orders SET purchased_at=COALESCE(purchased_at,?),service_activated_at=?,expires_at=?,"
         "service_owner_user_id=COALESCE(?,service_owner_user_id),time_source=COALESCE(time_source,'server-tehran'),updated_at=? WHERE id=?",
-        (purchased, db_dt(activation), db_dt(expiry), owner_uid, now(), int(o["id"])),
+        (purchased, db_dt(activation), db_dt(expiry) if expiry else None, owner_uid, now(), int(o["id"])),
     )
     return activation, expiry
 
@@ -2488,36 +2863,57 @@ def prepare_service_activation(oid: int, *, owner_uid: Optional[int] = None, act
         c.close()
 
 
-def stage_delivery_config(oid: int, config: str) -> str:
-    """Durably bind one credential to an order *before* sending it to Telegram.
+def stage_delivery_payload(oid: int, text: str = "", file_id: str = "", file_type: str = "") -> dict:
+    """Durably bind one delivery payload (text and/or photo/document) to an order.
 
-    This closes the crash window where an inventory credential could be sent and
-    then accidentally returned to stock before the database recorded delivery.
-    Once staged, a different credential is never substituted for the same order.
+    First staged payload wins: recovery/retries resend exactly what was bound,
+    never a substituted credential or replacement file.
     """
-    value = str(config or "").strip()
-    if not value:
-        raise ValueError("empty delivery credential")
+    value = str(text or "").strip()
+    fid = str(file_id or "").strip()
+    ftype = str(file_type or "").strip().lower()
+    if ftype not in ("photo", "document"):
+        ftype = "document" if fid else ""
+    if not value and not fid:
+        raise ValueError("empty delivery payload")
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT delivered_config,status FROM orders WHERE id=?", (int(oid),)).fetchone()
+        row = c.execute(
+            "SELECT delivered_config,delivered_file_id,delivered_file_type,status FROM orders WHERE id=?",
+            (int(oid),),
+        ).fetchone()
         if not row:
             raise ValueError("order not found")
         if row["status"] not in (APPROVED, COMPLETED):
             raise ValueError("order is not approved for delivery")
-        existing = str(row["delivered_config"] or "").strip()
-        if existing:
+        existing_text = str(row["delivered_config"] or "").strip()
+        existing_file = str(row["delivered_file_id"] or "").strip()
+        existing_type = str(row["delivered_file_type"] or "").strip()
+        if existing_text or existing_file:
             c.commit()
-            return existing
-        c.execute("UPDATE orders SET delivered_config=?,updated_at=? WHERE id=?", (value, now(), int(oid)))
+            return {"text": existing_text, "file_id": existing_file, "file_type": existing_type}
+        c.execute(
+            "UPDATE orders SET delivered_config=?,delivered_file_id=?,delivered_file_type=?,updated_at=? WHERE id=?",
+            (value, fid, ftype, now(), int(oid)),
+        )
         c.commit()
-        return value
+        return {"text": value, "file_id": fid, "file_type": ftype}
     except Exception:
         c.rollback()
         raise
     finally:
         c.close()
+
+
+def stage_delivery_config(oid: int, config: str) -> str:
+    """Durably bind one text credential to an order *before* sending it.
+
+    This closes the crash window where an inventory credential could be sent and
+    then accidentally returned to stock before the database recorded delivery.
+    Once staged, a different credential is never substituted for the same order.
+    """
+    return stage_delivery_payload(oid, config)["text"]
 
 
 def finalize_service_delivery(oid: int, config: str, *, owner_uid: Optional[int] = None) -> bool:
@@ -2548,11 +2944,11 @@ def finalize_service_delivery(oid: int, config: str, *, owner_uid: Optional[int]
         c.execute(
             "UPDATE orders SET expires_at=?,service_owner_user_id=COALESCE(?,service_owner_user_id),"
             "expiry_warned_at=NULL,expired_notified_at=NULL,updated_at=? WHERE id=?",
-            (db_dt(expiry), effective_owner, n, root_id),
+            (db_dt(expiry) if expiry else None, effective_owner, n, root_id),
         )
         c.execute(
             "UPDATE xui_services SET user_id=?,expiry_ms=CASE WHEN expiry_ms>0 THEN ? ELSE expiry_ms END,updated_at=? WHERE order_id=?",
-            (effective_owner, int(expiry.timestamp() * 1000), n, root_id),
+            (effective_owner, int(expiry.timestamp() * 1000) if expiry else 0, n, root_id),
         )
         c.commit()
         return True
@@ -2583,6 +2979,8 @@ def create_order(
     inbounds = str(plan["xui_inbound_ids"] or "")
     traffic = max(0.0, float(plan["xui_traffic_gb"] or 0))
     ip_limit = max(0, int(plan["xui_ip_limit"] or 0))
+    snapshot_title = plan_display_title(plan) or str(plan["title"] or "")
+    no_expiry_snapshot = 1 if plan_has_no_expiry(plan) else 0
     root_id: Optional[int] = None
     owner_uid: Optional[int] = None if is_gift else int(uid)
     if renew_parent_order_id:
@@ -2619,13 +3017,14 @@ def create_order(
                 status,created_at,updated_at,duration_days,purchased_at,service_activated_at,expires_at,
                 time_source,renew_parent_order_id,service_root_order_id,service_owner_user_id,
                 provision_mode_snapshot,xui_inbound_ids_snapshot,xui_traffic_gb_snapshot,xui_ip_limit_snapshot,
+                no_expiry_snapshot,
                 is_gift,payment_method,card_id,card_number_snapshot,card_holder_snapshot
-            ) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES(?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """, (
-            uid, plan["id"], plan["title"], plan["price"], plan["price"],
+            uid, plan["id"], snapshot_title, plan["price"], plan["price"],
             AWAIT_RECEIPT, n, n, duration, None, None, None,
             None, renew_parent_order_id, root_id, owner_uid,
-            mode, inbounds, traffic, ip_limit, 1 if is_gift else 0,
+            mode, inbounds, traffic, ip_limit, no_expiry_snapshot, 1 if is_gift else 0,
             "card", card["id"] if card else None,
             card["card_number"] if card else "", card["holder"] if card else "",
         )
