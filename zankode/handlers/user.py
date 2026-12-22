@@ -4,7 +4,7 @@
 from ..config import *
 from ..utils import *
 from ..storage import *
-from ..roles import CAP_PANEL, CAP_TICKETS
+from ..roles import CAP_PANEL, CAP_TICKETS, is_admin_action
 from ..notify import notify_admins
 from ..ui import *
 from ..services import *
@@ -89,6 +89,14 @@ async def render_wheel(q, uid: int) -> None:
 
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
+
+    # An admin who dropped an admin text prompt (price edit, add product…)
+    # and came back to the shop must not have their next message hijacked by
+    # that stale admin action.
+    if data != JOIN_CALLBACK:
+        _stale = get_action(uid)
+        if _stale and is_admin_action(_stale["action"]):
+            clear_action(uid)
 
     if data == JOIN_CALLBACK:
         # Re-check with a fresh API call, then either let them in or repeat the prompt.

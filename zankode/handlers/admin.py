@@ -1653,11 +1653,83 @@ async def admin_callback(q, context, data: str):
         await render_ticket(q, context, tid)
         return
 
+    if data == "a:bcsend":
+        pending = load_broadcast_pending(aid)
+        if not pending:
+            await answer(q, "درخواست ارسال منقضی شده؛ دوباره از پیام همگانی شروع کن.", True)
+            return
+        if pending.get("scope") == "segment":
+            ids = segment_user_ids(str(pending.get("segment") or ""))
+            scope, segment = "segment", str(pending.get("segment") or "")
+            title = segment_display_label(segment)
+        else:
+            ids = broadcast_recipient_ids()
+            scope, segment = "all", ""
+            title = "همه کاربران"
+        clear_broadcast_pending(aid)
+        if not ids:
+            await answer(q, "کاربری برای ارسال پیدا نشد.", True)
+            return
+        job_id = start_broadcast_job(
+            context.application, context.bot,
+            actor_id=aid, kind=scope, label=segment,
+            from_chat_id=int(pending["from_chat_id"]),
+            message_id=int(pending["message_id"]),
+            recipients=ids,
+            status_chat_id=aid,
+        )
+        audit(aid, "broadcast_start", f"{job_id}:{scope}:{segment}:{len(ids)}")
+        await answer(q, f"🚀 ارسال به {len(ids)} کاربر شروع شد.")
+        await edit(
+            q,
+            f"🚀 <b>ارسال شروع شد</b>\n\n🎯 {esc(title)} • 👥 {len(ids)} کاربر\n"
+            "گزارش زنده و دکمهٔ توقف در پیام بعدی می‌آید.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🛡 پنل مدیریت", callback_data="a:panel")]])
+        )
+        return
+
+    if data == "a:bctest":
+        pending = load_broadcast_pending(aid)
+        if not pending:
+            await answer(q, "درخواست منقضی شده؛ دوباره پیام را بفرست.", True)
+            return
+        try:
+            await context.bot.copy_message(
+                chat_id=aid,
+                from_chat_id=int(pending["from_chat_id"]),
+                message_id=int(pending["message_id"]),
+            )
+        except TelegramError:
+            await answer(q, "ارسال تست ناموفق بود.", True)
+            return
+        await answer(q, "🧪 پیش‌نمایش به خودت ارسال شد.")
+        return
+
+    if data == "a:bccancel":
+        clear_broadcast_pending(aid)
+        await answer(q, "لغو شد.")
+        await edit(
+            q,
+            "❌ ارسال همگانی لغو شد.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🛡 پنل مدیریت", callback_data="a:panel")]])
+        )
+        return
+
+    if data.startswith("a:bcstop:"):
+        jid = to_int(data.rsplit(":", 1)[1])
+        if jid is None or not request_broadcast_cancel(jid):
+            await answer(q, "ارسال فعالی برای توقف پیدا نشد.", True)
+        else:
+            await answer(q, "⏹ درخواست توقف ثبت شد؛ تا پایان پیام فعلی متوقف می‌شود.")
+        return
+
     if data == "a:broadcast":
         set_action(aid, "broadcast")
         await edit(
             q,
-            "📢 <b>پیام همگانی</b>\n\nپیام رو بفرست؛ متن، عکس، ویدیو یا فایل قابل قبوله.",
+            "📢 <b>پیام همگانی</b>\n\nپیام رو بفرست؛ متن، عکس، ویدیو یا فایل قابل قبوله.\n"
+            "بعد از فرستادن پیام، کارت تأیید با تعداد گیرندگان و دکمهٔ تست نشان داده می‌شود؛ "
+            "تا تأیید نکنی ارسالی انجام نمی‌شود.",
             InlineKeyboardMarkup([[InlineKeyboardButton("🔙 پنل", callback_data="a:panel")]])
         )
         return

@@ -94,7 +94,10 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:teststock", "a:testlist:", "a:testitem:", "a:testdelone:",
     ),
     CAP_COUPONS: ("a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:coupon:", "a:ctoggle:", "a:cdel:"),
-    CAP_BROADCAST: ("a:broadcast", "a:target", "a:targetplans", "a:targetseg:"),
+    CAP_BROADCAST: (
+        "a:broadcast", "a:bcsend", "a:bctest", "a:bccancel", "a:bcstop:",
+        "a:target", "a:targetplans", "a:targetseg:",
+    ),
     CAP_REPORTS: ("a:reports", "a:report:"),
     CAP_EXPORTS: ("a:exports", "a:export:"),
     CAP_XUI: (
@@ -244,9 +247,23 @@ def can(uid, callback_data: str) -> bool:
     return has_capability(uid, cap)
 
 
+def is_admin_action(action_name: str) -> bool:
+    """True for actions staged in the admin namespace (including dynamic edits)."""
+    name = str(action_name or "")
+    return (
+        name in ACTION_CAPABILITIES
+        or name.startswith("plan_edit_")
+        or name.startswith("product_edit_")
+    )
+
+
 def can_action(uid, action_name: str) -> bool:
     """True when the user's role may finish this staged text-entry action."""
-    cap = ACTION_CAPABILITIES.get(str(action_name or ""))
+    name = str(action_name or "")
+    cap = ACTION_CAPABILITIES.get(name)
+    if cap is None:
+        if name.startswith("plan_edit_") or name.startswith("product_edit_"):
+            cap = CAP_PLANS
     if not cap:
         return False
     return has_capability(uid, cap)

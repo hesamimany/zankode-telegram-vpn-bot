@@ -99,7 +99,7 @@ class PostgresBackendTests(unittest.TestCase):
                 "xui_services", "referral_commissions", "referral_rewards",
                 "referrals", "stock_alerts", "audit", "actions", "tickets",
                 "orders", "coupon_uses", "coupons", "inventory", "plans",
-                "products", "plan_categories", "settings", "users",
+                "products", "plan_categories", "broadcast_jobs", "settings", "users",
             ]
             for t in tables:
                 try:
@@ -375,6 +375,25 @@ class PostgresBackendTests(unittest.TestCase):
         finally:
             storage.set_setting("card_number", "")
             storage.set_setting("card_holder", "")
+
+    def test_broadcast_job_and_blocked_flag_on_postgres(self):
+        storage.upsert_user(_user(8011, "bc_user", "Broadcast User"))
+        ids = storage.broadcast_recipient_ids()
+        self.assertIn(8011, ids)
+        job_id = storage.create_broadcast_job(
+            8011, "segment", "plan_1", 8011, 9, ids, status_chat_id=8011
+        )
+        self.assertIsInstance(job_id, int)
+        storage.update_broadcast_job_progress(job_id, 1, 1, 0, 0)
+        self.assertTrue(storage.request_broadcast_cancel(job_id))
+        row = storage.get_broadcast_job(job_id)
+        self.assertEqual(row["status"], "cancelling")
+        self.assertEqual(int(row["cursor"]), 1)
+        self.assertEqual(storage.flag_users_blocked([8011]), 1)
+        self.assertNotIn(8011, storage.broadcast_recipient_ids())
+        storage.finish_broadcast_job(job_id, "cancelled")
+        self.assertEqual(storage.get_broadcast_job(job_id)["status"], "cancelled")
+        self.assertIsNotNone(storage.get_broadcast_job(job_id)["finished_at"])
 
     def test_general_product_catalog_on_postgres(self):
         storage.upsert_user(_user(8010, "catalog", "Catalog Tester"))
