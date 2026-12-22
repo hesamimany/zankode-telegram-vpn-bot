@@ -104,6 +104,27 @@ back to `payments.db` next to `config_shop.db`. The bot only reads invoice statu
 from it, so the watcher can be moved to a separate host later without touching the
 bot.
 
+**The database itself is created at startup.** `payments_core` creates its *tables*,
+never the database, so a clean server used to log `database "payments" does not
+exist` and leave crypto disabled. `crypto.ensure_ledger_database()` (called from
+`app.py` before the crypto summary) connects to the ledger DSN, and when the server
+answers "does not exist" it connects to the same server's `postgres` maintenance
+database and runs `CREATE DATABASE "<name>" OWNER "<bot role>"`. Requirements and
+behaviour:
+
+- the bot's Postgres role needs `CREATEDB` (`ALTER ROLE zankode CREATEDB;` — done
+  once per cluster), otherwise startup logs the exact `CREATE DATABASE` statement
+  to run by hand instead of failing silently;
+- it is a no-op when the database is already reachable, so restarts and clean
+  redeploys are safe;
+- the name comes from the DSN and is validated against `[A-Za-z0-9_]{1,60}` before
+  it is interpolated into DDL; anything else is refused with a log line;
+- a SQLite ledger is a file, so the check returns immediately.
+
+Note that a *new* Postgres container (a fresh Dokploy service, not just a new bot
+image) starts with only its `POSTGRES_DB`; the first bot startup after that creates
+the ledger database on its own.
+
 What the core guarantees, and what the tests prove:
 
 | Guarantee | Mechanism |

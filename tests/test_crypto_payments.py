@@ -573,5 +573,38 @@ class ThresholdSettingsTest(_CryptoSettingsBase):
         self.assertIn("seed phrase", str(caught.exception))
 
 
+class LedgerDatabaseTest(unittest.TestCase):
+    """The ledger's *database* (not just its tables) must exist on a clean server.
+
+    `payments_core.init_schema` only creates tables inside an existing database,
+    so a fresh deployment used to log `database "payments" does not exist` and
+    leave crypto disabled forever. `ensure_ledger_database()` closes that gap;
+    the Postgres side of it is covered in `tests/test_postgres_backend.py`.
+    """
+
+    def setUp(self):
+        self._old_env = os.environ.get("PAYMENTS_DB_URL")
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop("PAYMENTS_DB_URL", None)
+        else:
+            os.environ["PAYMENTS_DB_URL"] = self._old_env
+
+    def test_a_sqlite_ledger_is_a_file_and_needs_nothing(self):
+        os.environ["PAYMENTS_DB_URL"] = "sqlite:////tmp/payments-probe.db"
+        self.assertEqual(crypto_pay.ensure_ledger_database(), "")
+
+    def test_a_dangerous_database_name_is_refused_before_connecting(self):
+        os.environ["PAYMENTS_DB_URL"] = 'postgresql://u:p@db:5432/pay"ments;drop'
+        message = crypto_pay.ensure_ledger_database()
+        self.assertIn("refusing", message)
+        self.assertIn("pay", message)
+
+    def test_a_dsn_without_a_database_name_is_reported(self):
+        os.environ["PAYMENTS_DB_URL"] = "postgresql://u:p@db:5432"
+        self.assertIn("no database name", crypto_pay.ensure_ledger_database())
+
+
 if __name__ == "__main__":
     unittest.main()
