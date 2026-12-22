@@ -15,6 +15,7 @@ from .services import operations_watch_loop, crypto_watch_loop
 from .payments.cards import ensure_legacy_card
 from .payments.crypto import enabled_chains as crypto_enabled_chains
 from .payments.crypto import persistence_warning as crypto_persistence_warning
+from .payments.crypto import ensure_ledger_database as crypto_ensure_ledger_db
 from .payments.crypto import settings_summary as crypto_settings_summary
 from .payments.crypto import crypto_db_url
 from .forcejoin import on_chat_member_update
@@ -181,6 +182,12 @@ def main():
     warning = crypto_persistence_warning()
     if warning:
         log.error("crypto payments: %s", warning)
+    # The ledger lives in its own database; payments_core only creates its
+    # tables. On a clean server the database is missing, so create it now
+    # instead of logging "database does not exist" on every write for months.
+    ledger_problem = crypto_ensure_ledger_db()
+    if ledger_problem:
+        log.error("crypto payments: %s", ledger_problem)
     # One masked line, so an operator (or a deploy check) can tell from the logs
     # whether the payment env actually reached the container. Values are never
     # printed: an xpub is watch-only but a leaked API key is still a leaked key.

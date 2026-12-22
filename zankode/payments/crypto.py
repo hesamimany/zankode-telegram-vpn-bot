@@ -25,6 +25,7 @@ Two settings are load-bearing and admin-owned:
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
@@ -208,6 +209,59 @@ def crypto_db_url() -> str:
 # invoice can re-lease an address that already holds money. Cheap to detect,
 # catastrophic to miss — so it is checked at startup, not assumed.
 DATA_VOLUME = Path("/data")
+
+
+def ensure_ledger_database() -> str:
+    """Create the ledger database when the server does not have it yet.
+
+    ``payments_core.init_schema`` creates the ledger's *tables* inside an
+    existing database; nothing ever created the database itself, so a clean
+    deploy logged ``database "payments" does not exist`` and crypto stayed off.
+    Creating it here — same server, same credentials as the bot's own database —
+    makes a fresh deployment self-healing.
+
+    Returns ``""`` on success, or the reason it could not be done (already logged)
+    so a caller can surface it instead of dying later with an opaque traceback.
+    """
+    url = crypto_db_url()
+    if not url.startswith("postgresql"):
+        return ""                        # a SQLite ledger is a file: nothing to create
+    try:
+        import psycopg                   # the driver the ledger already requires
+    except ImportError:                  # pragma: no cover - postgres without psycopg
+        return "psycopg is not installed"
+
+    parts = urlsplit(url.replace("postgresql+psycopg://", "postgresql://", 1))
+    dbname = parts.path.lstrip("/")
+    if not dbname:
+        return "the ledger DSN has no database name"
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,60}", dbname):
+        return f"refusing to create an unexpectedly named database: {dbname!r}"
+
+    try:
+        with psycopg.connect(url.replace("postgresql+psycopg://", "postgresql://", 1),
+                             connect_timeout=10):
+            return ""                    # already reachable
+    except psycopg.OperationalError as exc:
+        if "does not exist" not in str(exc):
+            return f"could not reach the ledger database: {exc}"
+
+    maintenance = urlunsplit((parts.scheme, parts.netloc, "/postgres", parts.query, ""))
+    maintenance = maintenance.replace("postgresql+psycopg://", "postgresql://", 1)
+    try:
+        with psycopg.connect(maintenance, connect_timeout=10, autocommit=True) as conn:
+            role = conn.execute("SELECT current_user").fetchone()[0]
+            conn.execute(f'CREATE DATABASE "{dbname}" OWNER "{role}"')
+    except Exception as exc:
+        message = (
+            f'the crypto ledger database "{dbname}" is missing and could not be '
+            f"created ({exc}). Create it once on that server: "
+            f'CREATE DATABASE "{dbname}" OWNER <bot role>;'
+        )
+        log.error("%s", message)
+        return message
+    log.info("created the crypto ledger database %s", dbname)
+    return ""
 
 
 def persistence_warning() -> str:
@@ -1170,6 +1224,7 @@ __all__ = [
     "create_invoice_for_order",
     "enabled_chains",
     "enabled_flag",
+    "ensure_ledger_database",
     "format_native",
     "format_token",
     "invoice_view",

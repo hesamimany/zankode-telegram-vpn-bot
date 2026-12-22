@@ -239,6 +239,44 @@ class PostgresBackendTests(unittest.TestCase):
         self.assertEqual(storage.unresolved_admin_alerts("receipt", 77), [])
         self.assertIsNotNone(storage.admin_alert_resolution("receipt", 77))
 
+    def test_missing_ledger_database_is_created_on_postgres(self):
+        """A clean server has no `payments` database; startup must create it.
+
+        `payments_core.init_schema` only creates tables inside an existing
+        database, so without this a fresh deploy kept logging
+        `database "payments" does not exist` and crypto stayed disabled.
+        """
+        import os
+
+        import psycopg
+
+        from zankode.payments import crypto as crypto_pay
+
+        name = "zk_ledger_probe"
+        base = os.environ["TEST_POSTGRES_DSN"]
+        admin = base.rsplit("/", 1)[0] + "/postgres"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
+        old = os.environ.get("PAYMENTS_DB_URL")
+        os.environ["PAYMENTS_DB_URL"] = base.rsplit("/", 1)[0] + "/" + name
+        try:
+            self.assertEqual(crypto_pay.ensure_ledger_database(), "")
+            with psycopg.connect(admin) as c:
+                row = c.execute(
+                    "SELECT 1 FROM pg_database WHERE datname=%s", (name,)
+                ).fetchone()
+            self.assertIsNotNone(row, "the ledger database was not created")
+            # idempotent: a second startup finds it and does nothing
+            self.assertEqual(crypto_pay.ensure_ledger_database(), "")
+        finally:
+            if old is None:
+                os.environ.pop("PAYMENTS_DB_URL", None)
+            else:
+                os.environ["PAYMENTS_DB_URL"] = old
+            with psycopg.connect(admin, autocommit=True) as c:
+                c.execute(f'DROP DATABASE IF EXISTS "{name}"')
+
     def test_backup_dump_works_on_postgres(self):
         """The admin backup used sqlite3.backup(), which does not exist here."""
         from zankode import services
