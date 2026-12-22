@@ -6,7 +6,7 @@ from .. import config as cfg
 from ..utils import *
 from ..storage import *
 from ..roles import CAP_TICKETS, can_action
-from ..notify import notify_admins_copy
+from ..notify import notify_admins_copy, resolve_admin_alerts
 from ..ui import *
 from ..ui import _user_icon_setting_key
 from .. import wheel as wheelmod
@@ -357,6 +357,7 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"👤 {esc(u.full_name)}\n🆔 <code>{u.id}</code>\n"
             f"🔗 {esc(username_text(u.username))}\n\nمدیریت:",
             reply_markup=ticket_admin_notify_kb(ticket_id),
+            kind="ticket", entity_id=ticket_id,
         )
         # The action stays staged on purpose: the next message belongs to the
         # same conversation, which is what makes this a thread and not a
@@ -538,6 +539,11 @@ async def admin_action(update, context, a) -> bool:
         else:
             ok = await send_config(context, o["user_id"], oid, o["plan_title"], m.text.strip())
         if ok:
+            await resolve_admin_alerts(
+                context, "deliver", int(oid),
+                actor=aid,
+                verdict=f"سفارش #{oid} تحویل شد",
+            )
             await notify_referral_qualified(context, int(o["user_id"]), oid)
             if o["plan_id"]:
                 await check_low_stock(context.bot, int(o["plan_id"]))

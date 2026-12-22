@@ -10,6 +10,7 @@ panel decides who receives the work item.
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 from telegram import Bot
@@ -17,6 +18,13 @@ from telegram.error import TelegramError
 
 from .config import premium_html
 from .roles import admin_ids_with
+from .storage import (
+    admin_alert_resolution, get_user, mark_admin_alerts_resolved,
+    record_admin_alert, unresolved_admin_alerts,
+)
+from .utils import now
+
+log = logging.getLogger("zankode-vpn")
 
 def bot_of(context_or_bot):
     """Accept a PTB context or a bare Bot; background jobs only have the Bot.
@@ -31,25 +39,122 @@ def bot_of(context_or_bot):
 
 _bot_of = bot_of        # kept for the existing private call sites
 
+def _remember_alert(kind: str, entity_id: Optional[int], uid: int, message) -> None:
+    """Store where one admin's copy of a work card landed."""
+    if not kind or entity_id is None or message is None:
+        return
+    message_id = getattr(message, "message_id", None)
+    if not message_id:
+        return
+    chat = getattr(message, "chat", None)
+    try:
+        record_admin_alert(
+            kind, int(entity_id), int(uid),
+            int(getattr(chat, "id", uid) or uid), int(message_id),
+            1 if getattr(message, "photo", None) else 0,
+        )
+    except Exception:                 # never let bookkeeping break an alert
+        log.warning("could not record admin alert %s#%s", kind, entity_id, exc_info=True)
+
+def admin_actor_label(uid: Optional[int]) -> str:
+    """Who did it, and when — for the resolution line and stale-button answers."""
+    if not uid:
+        return f"سیستم • {now()[11:16]}"
+    try:
+        user = get_user(int(uid))
+    except Exception:
+        user = None
+    name = (user["full_name"] if user else "") or f"#{uid}"
+    return f"{esc_label(name)} • {now()[11:16]}"
+
+def esc_label(value: str) -> str:
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+async def resolve_admin_alerts(
+    context_or_bot,
+    kind: str,
+    entity_id: int,
+    *,
+    actor: Optional[int] = None,
+    verdict: str = "",
+    extra: str = "",
+) -> int:
+    """Retire every admin copy of one work item and tell the others who acted.
+
+    Telegram does not hand back an edited message's old text, so the card keeps
+    its body: its inline keyboard is removed (a stale ✅ can no longer be
+    pressed) and one short line says what happened and by whom. The pressing
+    admin is skipped — they already know.
+    """
+    rows = unresolved_admin_alerts(kind, entity_id)
+    if not rows:
+        return 0
+    bot = bot_of(context_or_bot)
+    retired = []
+    for row in rows:
+        try:
+            await bot.edit_message_reply_markup(
+                chat_id=int(row["chat_id"]), message_id=int(row["message_id"]),
+                reply_markup=None,
+            )
+        except TelegramError:
+            pass                     # deleted message / too old: the row still retires
+        retired.append(int(row["id"]))
+    mark_admin_alerts_resolved(retired, actor)
+
+    line = (
+        "🔔 <b>رسیدگی شد</b>"
+        if not verdict else
+        f"🔔 <b>{verdict}</b>"
+    )
+    body = f"{line}\n👤 {admin_actor_label(actor)}"
+    if extra:
+        body += f"\n{extra}"
+    for row in rows:
+        if actor and int(row["admin_id"]) == int(actor):
+            continue
+        try:
+            await bot.send_message(
+                int(row["admin_id"]), premium_html(body), parse_mode="HTML"
+            )
+        except TelegramError:
+            continue
+    return len(rows)
+
+def stale_alert_text(kind: str, entity_id: int) -> str:
+    """Answer for a press on a card somebody else already resolved."""
+    row = admin_alert_resolution(kind, entity_id)
+    if not row:
+        return ""
+    who = admin_actor_label(row["resolved_by"])
+    return f"این مورد قبلاً بررسی شده است.\n👤 {who}"
+
 async def notify_admins(
     context,
     capability: str,
     text: str,
     reply_markup=None,
     parse_mode: str = "HTML",
+    kind: str = "",
+    entity_id: Optional[int] = None,
 ) -> int:
     """Send a text notification to every admin whose role grants `capability`.
 
     Returns the number of chats the message reached. A failing chat never stops
     the loop — one blocked admin must not swallow the alert for the others.
+
+    Pass `kind` + `entity_id` for a card somebody has to act on (receipt, ticket,
+    top-up…): the delivered message ids are stored so `resolve_admin_alerts()`
+    can retire the copies in every other admin's chat.
     """
     body = premium_html(text) if parse_mode == "HTML" else text
     sent = 0
     for uid in admin_ids_with(capability):
         try:
-            await _bot_of(context).send_message(
+            message = await _bot_of(context).send_message(
                 uid, body, parse_mode=parse_mode, reply_markup=reply_markup
             )
+            _remember_alert(kind, entity_id, uid, message)
             sent += 1
         except TelegramError:
             continue
@@ -62,6 +167,8 @@ async def notify_admins_copy(
     message_id: int,
     text: str = "",
     reply_markup=None,
+    kind: str = "",
+    entity_id: Optional[int] = None,
 ) -> int:
     """Forward a user's message to every holder of `capability`.
 
@@ -73,12 +180,14 @@ async def notify_admins_copy(
     for uid in admin_ids_with(capability):
         try:
             if body:
-                await _bot_of(context).send_message(
+                note = await _bot_of(context).send_message(
                     uid, body, parse_mode="HTML", reply_markup=reply_markup
                 )
-            await _bot_of(context).copy_message(
+                _remember_alert(kind, entity_id, uid, note)
+            copied = await _bot_of(context).copy_message(
                 chat_id=uid, from_chat_id=from_chat_id, message_id=message_id
             )
+            _remember_alert(kind, entity_id, uid, copied)
             sent += 1
         except TelegramError:
             continue
@@ -91,19 +200,22 @@ async def notify_admins_photo(
     caption: str = "",
     reply_markup=None,
     parse_mode: str = "HTML",
+    kind: str = "",
+    entity_id: Optional[int] = None,
 ) -> int:
     """Photo variant of :func:`notify_admins` for receipt review screens."""
     body = premium_html(caption) if parse_mode == "HTML" else caption
     sent = 0
     for uid in admin_ids_with(capability):
         try:
-            await _bot_of(context).send_photo(
+            message = await _bot_of(context).send_photo(
                 uid,
                 file_id,
                 caption=body or None,
                 parse_mode=parse_mode,
                 reply_markup=reply_markup,
             )
+            _remember_alert(kind, entity_id, uid, message)
             sent += 1
         except TelegramError:
             continue
