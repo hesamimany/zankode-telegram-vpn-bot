@@ -7,7 +7,7 @@ from .config import *
 from .utils import *
 from .db import DATABASE_ERRORS
 from .storage import *
-from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_TICKETS, CAP_WALLETS
+from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_TICKETS, CAP_WALLETS, can_see
 from .notify import admin_actor_label, bot_of, notify_admins, notify_admins_photo
 from .notify import resolve_admin_alerts, stale_alert_text
 from .ui import *
@@ -557,8 +557,36 @@ async def answer(q, text: str = "", alert: bool = False):
     except TelegramError:
         pass
 
+def filter_admin_keyboard(uid, kb):
+    """Drop any `a:` button the given user's role cannot press.
+
+    Menus filter themselves with _visible_rows, but sub-screens (order page,
+    delivery history, delivery item, …) can include a restricted button. If the
+    button is shown it must work, so every admin keyboard is filtered at the
+    single render point (edit) as a final guarantee.
+    """
+    if kb is None or not uid or not getattr(kb, "inline_keyboard", None):
+        return kb
+    rows = []
+    for row in kb.inline_keyboard:
+        kept = []
+        for button in row:
+            data = getattr(button, "callback_data", "") or ""
+            if data.startswith("a:") and not can_see(uid, data):
+                continue
+            kept.append(button)
+        if kept:
+            rows.append(kept)
+    if not rows:
+        return None
+    return InlineKeyboardMarkup(rows)
+
+
 async def edit(q, text: str, kb: Optional[InlineKeyboardMarkup] = None):
     text = premium_html(text)
+    uid = getattr(getattr(q, "from_user", None), "id", None)
+    if kb is not None:
+        kb = filter_admin_keyboard(uid, kb)
     try:
         await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
     except BadRequest as e:

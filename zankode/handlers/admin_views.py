@@ -565,6 +565,8 @@ async def render_order_admin(q, context, oid: int):
     rows.append([InlineKeyboardButton("👤 کاربر", callback_data=f"a:user:{o['user_id']}")])
     rows.append([InlineKeyboardButton("↩️ بازگشت به سفارش‌ها", callback_data="a:orders")])
     kb = InlineKeyboardMarkup(rows)
+    uid = getattr(getattr(q, "from_user", None), "id", None)
+    kb = filter_admin_keyboard(uid, kb) or kb
     if o["receipt_file_id"]:
         try:
             await context.bot.send_photo(
@@ -1242,7 +1244,10 @@ async def render_coupons(q, page: int = 0):
             callback_data=f"a:coupon:{cp['id']}"
         )])
 
-    nav = [InlineKeyboardButton("➕ ساخت کد", callback_data="a:cadd")]
+    nav = [
+        InlineKeyboardButton("➕ ساخت کد", callback_data="a:cadd"),
+        InlineKeyboardButton("⚡ ساخت گروهی", callback_data="a:cbadd"),
+    ]
     pager = []
     if page > 0:
         pager.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"a:coupons:{page - 1}"))
@@ -1353,6 +1358,21 @@ async def render_user(q, uid: int):
     else:
         recent_purchase_text = "خرید تکمیل‌شده‌ای ندارد."
 
+    # Remaining quota + time of the user's purchased services (one line each).
+    service_orders = delivered_services(uid)[:5]
+    if service_orders:
+        service_lines = []
+        for so in service_orders:
+            xs = xui_service_for_order(int(so["id"]))
+            state = service_state(so)
+            service_lines.append(
+                f"• #{so['id']} | {esc(so['plan_title'])} | {esc(state)}\n"
+                f"   {service_compact_usage(so, xs)}"
+            )
+        services_text = "\n".join(service_lines)
+    else:
+        services_text = "سرویس تحویل‌شده‌ای ندارد."
+
     note = get_user_note(uid)
     review = get_test_review(uid)
     review_state = "—"
@@ -1427,6 +1447,7 @@ async def render_user(q, uid: int):
         f"✅ خرید موفق: <b>{successful}</b>\n"
         f"💰 مجموع خرید: <b>{money(spent)}</b>\n"
         f"🧾 <b>۳ خرید موفق اخیر:</b>\n{recent_purchase_text}\n"
+        f"📡 <b>سرویس‌های خریداری‌شده (حجم/زمان باقی‌مانده):</b>\n{services_text}\n"
         f"💳 کیف پول: <b>{money(wallet_balance(uid))}</b>\n"
         f"👑 سطح: <b>{esc(vip_tier(uid)[0])}</b>\n"
         f"🛡 نقش مدیریتی: <b>{role_label(uid)}</b>\n"

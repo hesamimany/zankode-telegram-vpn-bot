@@ -764,6 +764,78 @@ def invoice_text(o) -> str:
         f"📌 وضعیت: <b>{STATUS.get(o['status'], esc(o['status']))}</b>"
     )
 
+def remaining_duration_text(seconds: float) -> str:
+    if seconds <= 0:
+        return "منقضی شده ⛔"
+    total = int(seconds)
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days >= 1:
+        if days < 3 and hours:
+            return f"{days} روز و {hours} ساعت"
+        return f"{days} روز"
+    if hours >= 1:
+        return f"{hours} ساعت" + (f" و {minutes} دقیقه" if minutes else "")
+    return f"{max(1, minutes)} دقیقه"
+
+
+def _service_expiry_datetime(o, xsvc=None):
+    exp = parse_db_dt(o["expires_at"]) if o is not None and o["expires_at"] else None
+    if exp is None and xsvc is not None and int(xsvc["expiry_ms"] or 0) > 0:
+        exp = datetime.fromtimestamp(
+            int(xsvc["expiry_ms"]) / 1000, tz=timezone.utc
+        ).astimezone(IRAN_TZ)
+    return exp
+
+
+def service_usage_block(o, xsvc=None) -> str:
+    """Remaining quota + remaining time for an order/service (multi-line)."""
+    lines: list[str] = []
+    if xsvc is not None:
+        total = int(xsvc["total_bytes"] or 0)
+        used = int(xsvc["last_used_bytes"] or 0)
+        if total > 0:
+            remaining = max(0, total - used)
+            lines.append(f"📊 مصرف: <b>{human_bytes(used)}</b> از <b>{human_bytes(total)}</b>")
+            lines.append(f"📥 باقی‌مانده حجم: <b>{human_bytes(remaining)}</b>")
+        else:
+            lines.append(f"📊 مصرف: <b>{human_bytes(used)}</b> • حجم: <b>نامحدود</b>")
+    exp = _service_expiry_datetime(o, xsvc)
+    if exp is None:
+        if o is not None and order_has_no_expiry(o):
+            lines.append("📅 اعتبار: <b>بدون انقضا ♾</b>")
+        else:
+            lines.append("📅 اعتبار: <b>بدون انقضای ثبت‌شده</b>")
+    else:
+        left = remaining_duration_text((exp - iran_now()).total_seconds())
+        lines.append(
+            f"📅 پایان اعتبار: <b>{jalali_date(exp)}</b> • باقی‌مانده: <b>{left}</b>"
+        )
+    return "\n".join(lines)
+
+
+def service_compact_usage(o, xsvc=None) -> str:
+    """One-line remaining quota/time for user-profile service lists."""
+    parts: list[str] = []
+    if xsvc is not None:
+        total = int(xsvc["total_bytes"] or 0)
+        used = int(xsvc["last_used_bytes"] or 0)
+        if total > 0:
+            parts.append(f"📥 {human_bytes(max(0, total - used))} از {human_bytes(total)} مانده")
+        else:
+            parts.append(f"📥 {human_bytes(used)} مصرف • نامحدود")
+    exp = _service_expiry_datetime(o, xsvc)
+    if exp is None:
+        if o is not None and order_has_no_expiry(o):
+            parts.append("♾ بدون انقضا")
+        else:
+            parts.append("⏳ بدون انقضای ثبت‌شده")
+    else:
+        parts.append("⏳ " + remaining_duration_text((exp - iran_now()).total_seconds()))
+    return " • ".join(parts)
+
+
 def admin_order_text(o) -> str:
     xsvc = xui_service_for_order(int(o["id"]))
     xui_part = ""
@@ -801,6 +873,9 @@ def admin_order_text(o) -> str:
         pay_lines.append(payer)
     pay_part = ("\n" + "\n".join(pay_lines)) if pay_lines else ""
 
+    usage_part = ""
+    if xsvc is not None or (o["status"] == COMPLETED and o["expires_at"]):
+        usage_part = "\n" + service_usage_block(o, xsvc)
     return (
         f"🧾 <b>سفارش #{o['id']}</b>\n\n"
         f"👤 {esc(o['full_name'])}\n"
@@ -816,6 +891,7 @@ def admin_order_text(o) -> str:
         f"🎁 نوع: <b>{'هدیه' if int(o['is_gift'] or 0) else 'خرید عادی'}</b>"
         f"{pay_part}\n"
         f"📌 {STATUS.get(o['status'], esc(o['status']))}"
+        f"{usage_part}"
         f"{xui_part}"
     )
 

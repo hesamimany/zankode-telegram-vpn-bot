@@ -62,6 +62,7 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:fraud", "a:fraudusers:", "a:segments", "a:segmentlist:",
         "a:users", "a:user:", "a:unote:", "a:unotedel:",
         "a:deliverylog", "a:deliveryorders:", "a:deliveryitem:",
+        "a:testdeliveries:", "a:testdeliveryitem:",
         "a:testreviews:", "a:testapprove:", "a:testreject:",
         "a:testreviewreset:", "a:testsuspect:",
     ),
@@ -93,7 +94,7 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:stockdelone:", "a:stockadd:", "a:stockclear:",
         "a:teststock", "a:testlist:", "a:testitem:", "a:testdelone:",
     ),
-    CAP_COUPONS: ("a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:coupon:", "a:ctoggle:", "a:cdel:"),
+    CAP_COUPONS: ("a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:cbadd", "a:coupon:", "a:ctoggle:", "a:cdel:"),
     CAP_BROADCAST: (
         "a:broadcast", "a:bcsend", "a:bctest", "a:bccancel", "a:bcstop:",
         "a:target", "a:targetplans", "a:targetseg:",
@@ -185,6 +186,7 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "stock_add": CAP_STOCK,
     "coupon_add": CAP_COUPONS,
     "coupon_step": CAP_COUPONS,
+    "coupon_bulk": CAP_COUPONS,
     "wheel_cost": CAP_SETTINGS,
     "wheel_cooldown": CAP_SETTINGS,
     # Referral program settings (payout rates and milestone targets).
