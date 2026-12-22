@@ -58,19 +58,40 @@ class CapabilityMapTests(unittest.TestCase):
     """The map must cover every branch the dispatcher can receive."""
 
     def _callback_literals(self):
-        src = Path(roles.__file__).with_name("handlers") / "admin.py"
-        text = src.read_text(encoding="utf-8")
+        base = Path(roles.__file__).with_name("handlers")
+        files = [
+            base / "admin.py", base / "admin_views.py", base / "messages.py",
+            base.parent / "ui.py",
+        ]
         found = set()
-        found.update(re.findall(r'data == "(a:[^"]*)"', text))
-        found.update(re.findall(r'data\.startswith\("(a:[^"]*)"\)', text))
+        for src in files:
+            text = src.read_text(encoding="utf-8")
+            found.update(re.findall(r'data == "(a:[^"]*)"', text))
+            found.update(re.findall(r'data\.startswith\("(a:[^"]*)"\)', text))
+            for lit in re.findall(r'callback_data\s*=\s*f?"(a:[^"]*)"', text):
+                found.add(re.sub(r"\{[^}]+\}", "1", lit))
         return found
 
     def test_every_admin_callback_has_a_capability(self):
         unmapped = sorted(
             lit for lit in self._callback_literals()
-            if roles.capability_for(lit) is None
+            if lit != "a:" and roles.capability_for(lit) is None
         )
         self.assertEqual(unmapped, [], f"unmapped admin callbacks: {unmapped}")
+
+    def test_no_visible_button_is_hidden_behind_the_settings_test_prefix(self):
+        """A callback that starts with `a:test` must not silently fall into CAP_SETTINGS."""
+        accidental = []
+        for lit in sorted(self._callback_literals()):
+            if not lit.startswith("a:test") or lit == "a:test":
+                continue
+            if roles.capability_for(lit) == roles.CAP_SETTINGS:
+                accidental.append(lit)
+        self.assertEqual(accidental, [], f"accidental CAP_SETTINGS mapping: {accidental}")
+
+    def test_test_delivery_history_is_panel_capability(self):
+        for lit in ("a:testdeliveries:0", "a:testdeliveryitem:5:0"):
+            self.assertEqual(roles.capability_for(lit), roles.CAP_PANEL, lit)
 
     def test_every_capability_is_reachable_from_some_role(self):
         covered = set()
@@ -133,6 +154,33 @@ class RoleStorageTests(_RoleTestBase):
 
 
 class GateTests(_RoleTestBase):
+    def test_test_delivery_history_is_visible_and_pressable_for_panel_roles(self):
+        for lit in ("a:testdeliveries:0", "a:testdeliveryitem:5:0", "a:deliverylog"):
+            self.assertEqual(roles.capability_for(lit), roles.CAP_PANEL, lit)
+            self.assertTrue(roles.can(ADMIN_ID, lit), lit)
+            self.assertTrue(roles.can(SUPPORT_ID, lit), lit)
+
+    def test_keyboard_filter_drops_unpressable_admin_buttons(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+        from zankode import services
+
+        kb = InlineKeyboardMarkup([[
+            InlineKeyboardButton("پنل", callback_data="a:panel"),
+            InlineKeyboardButton("XUI", callback_data="a:xui"),
+            InlineKeyboardButton("تنظیمات", callback_data="a:settings"),
+            InlineKeyboardButton("خانه", callback_data="u:home"),
+        ]])
+        admin_kb = services.filter_admin_keyboard(ADMIN_ID, kb)
+        admin_cb = [b.callback_data for row in admin_kb.inline_keyboard for b in row]
+        self.assertIn("a:panel", admin_cb)
+        self.assertIn("u:home", admin_cb)
+        self.assertNotIn("a:xui", admin_cb)
+        self.assertNotIn("a:settings", admin_cb)
+
+        owner_kb = services.filter_admin_keyboard(OWNER_ID, kb)
+        owner_cb = [b.callback_data for row in owner_kb.inline_keyboard for b in row]
+        self.assertEqual(set(owner_cb), {"a:panel", "a:xui", "a:settings", "u:home"})
+
     def test_support_gets_customer_ops_only(self):
         for data in (
             "a:panel", "a:pending:0", "a:order:3", "a:approve:3",

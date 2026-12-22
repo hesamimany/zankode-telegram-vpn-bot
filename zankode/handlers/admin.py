@@ -1196,6 +1196,25 @@ async def admin_callback(q, context, data: str):
         )
         return
 
+    if data == "a:cbadd":
+        set_action(aid, "coupon_bulk")
+        await context.bot.send_message(
+            aid,
+            "⚡ <b>ساخت گروهی کد با کد تصادفی</b>\n\n"
+            "فرمت:\n"
+            "<code>تعداد | طول | نوع | مقدار | سقف | روز | پیشوند</code>\n\n"
+            "• طول: یک عدد (مثل <code>8</code>) یا بازه برای طول تصادفی (مثل <code>8-12</code>)\n"
+            "• نوع: <code>percent</code> / <code>fixed</code> / <code>wallet</code>\n"
+            "• سقف: ۰ = نامحدود (برای wallet باید ≥۱ باشد)\n"
+            "• روز: ۰ = بدون انقضا • پیشوند اختیاری (۱ تا ۶ کاراکتر)\n\n"
+            "مثال‌ها:\n"
+            "<code>20 | 8 | percent | 15 | 10 | 7 | ZK</code>\n"
+            "<code>50 | 6-10 | fixed | 20000 | 1 | 0 | OFF</code>\n"
+            "<code>10 | 10 | wallet | 50000 | 1 | 30</code>",
+            parse_mode="HTML",
+        )
+        return
+
     if data == "a:cquick":
         set_action(aid, "coupon_add")
         await context.bot.send_message(

@@ -835,6 +835,78 @@ async def admin_action(update, context, a) -> bool:
         await return_to_screen(context, aid, m, f"a:stockp:{int(pid)}")
         return True
 
+    if name == "coupon_bulk":
+        if not m.text:
+            return True
+        parts = [x.strip() for x in m.text.split("|")]
+        if len(parts) < 5 or len(parts) > 7:
+            await m.reply_text(
+                "فرمت: <code>تعداد | طول | نوع | مقدار | سقف | روز | پیشوند</code>",
+                parse_mode="HTML",
+            )
+            return True
+        parts += [""] * (7 - len(parts))
+        count_s, len_s, kind_s, val_s, max_s, days_s, prefix = parts[:7]
+        count = to_int(count_s)
+        len_match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", len_s or "")
+        if not len_match:
+            await m.reply_text("طول را مثل <code>8</code> یا <code>8-12</code> بفرست.", parse_mode="HTML")
+            return True
+        min_len = int(len_match.group(1))
+        max_len = int(len_match.group(2) or len_match.group(1))
+        kind_map = {
+            "percent": KIND_PERCENT, "درصدی": KIND_PERCENT, "درصد": KIND_PERCENT, "%": KIND_PERCENT,
+            "fixed": KIND_FIXED, "مبلغ ثابت": KIND_FIXED, "ثابت": KIND_FIXED,
+            "wallet": KIND_WALLET, "هدیه نقدی": KIND_WALLET, "کیف پول": KIND_WALLET,
+        }
+        kind = kind_map.get((kind_s or "").strip().lower())
+        value = to_int(val_s)
+        max_uses = to_int(max_s)
+        days = to_int(days_s) if days_s else 0
+        if (
+            count is None or value is None or max_uses is None or days is None
+            or days < 0 or kind is None
+        ):
+            await m.reply_text(
+                "تعداد/نوع/مقدار/سقف/روز معتبر نیست.\n"
+                "مثال: <code>20 | 8-12 | percent | 15 | 10 | 7 | ZK</code>",
+                parse_mode="HTML",
+            )
+            return True
+        ok, result = bulk_create_coupons(
+            count, kind, value, max_uses,
+            min_len=min_len, max_len=max_len, prefix=prefix,
+            expires_at=coupon_expiry_from_days(days),
+        )
+        if not ok:
+            await m.reply_text(f"❌ {result}")
+            return True
+        clear_action(aid)
+        audit(aid, "coupon_bulk", f"{kind}:{len(result)}:{prefix}")
+        value_label = f"{value}%" if kind == KIND_PERCENT else money(value)
+        header = (
+            f"✅ <b>{len(result)} کد ساخته شد</b>\n"
+            f"نوع: {COUPON_KIND_LABELS.get(kind, kind)} • مقدار: {value_label}\n"
+            f"سقف هر کد: {'نامحدود' if max_uses <= 0 else max_uses}"
+            f" • اعتبار: {'بدون انقضا' if days <= 0 else f'{days} روز'}\n\n"
+        )
+        chunks = []
+        cur = header
+        for code in result:
+            line = f"<code>{esc(code)}</code>\n"
+            if len(cur) + len(line) > 3500:
+                chunks.append(cur)
+                cur = ""
+            cur += line
+        chunks.append(cur)
+        for idx, chunk in enumerate(chunks):
+            kb = (
+                InlineKeyboardMarkup([[InlineKeyboardButton("🎟 کدها", callback_data="a:coupons")]])
+                if idx == len(chunks) - 1 else None
+            )
+            await m.reply_text(chunk, parse_mode="HTML", reply_markup=kb)
+        return True
+
     if name == "coupon_add":
         if not m.text: return True
         p = [x.strip() for x in m.text.split("|")]

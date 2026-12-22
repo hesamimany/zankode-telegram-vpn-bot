@@ -4468,6 +4468,102 @@ def coupon_value_label(cp) -> str:
     return money(int(cp["value"]))
 
 
+COUPON_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _coupon_rule_error(kind: str, value: int, max_uses: int) -> Optional[str]:
+    """Why a coupon's kind/value/uses combination is invalid, or None."""
+    if kind not in COUPON_KINDS:
+        return "نوع کد نامعتبر است."
+    if kind == KIND_PERCENT:
+        if not (0 < value <= 100):
+            return "درصد باید بین ۱ تا ۱۰۰ باشد."
+    elif kind == KIND_WALLET:
+        if not (WALLET_CODE_MIN <= value <= WALLET_CODE_MAX):
+            return (
+                f"مبلغ هدیه باید بین {money(WALLET_CODE_MIN)} و {money(WALLET_CODE_MAX)} باشد."
+            )
+        if max_uses <= 0:
+            return "کد هدیه نقدی باید سقف استفاده داشته باشد (حداقل ۱)."
+    else:  # KIND_FIXED
+        if value <= 0:
+            return "مبلغ کد باید بزرگ‌تر از صفر باشد."
+    return None
+
+
+def bulk_create_coupons(
+    count: int,
+    kind: str,
+    value: int,
+    max_uses: int,
+    *,
+    min_len: int = 8,
+    max_len: int = 8,
+    prefix: str = "",
+    expires_at: str = "",
+    min_amount: int = 0,
+    max_discount: int = 0,
+) -> tuple[bool, Any]:
+    """Create several random coupon codes in one transaction.
+
+    Lengths can vary per code (`min_len`..`max_len` for the random part); an
+    optional prefix is prepended. Returns (True, [codes]) or (False, reason).
+    """
+    count = int(count or 0)
+    if not (1 <= count <= 200):
+        return False, "تعداد کد باید بین ۱ تا ۲۰۰ باشد."
+    kind = str(kind or "").strip().lower()
+    value = int(value or 0)
+    max_uses = int(max_uses or 0)
+    min_amount = max(0, int(min_amount or 0))
+    max_discount = max(0, int(max_discount or 0))
+    min_len = int(min_len or 0)
+    max_len = int(max_len or 0)
+    if min_len > max_len:
+        min_len, max_len = max_len, min_len
+    prefix = str(prefix or "").strip().upper().replace(" ", "")
+    if prefix and not re.fullmatch(r"[A-Z0-9_-]{1,6}", prefix):
+        return False, "پیشوند باید ۱ تا ۶ کاراکتر انگلیسی/عدد باشد (مثل ZK یا OFF)."
+    if min_len < 2 or max_len > 30 or len(prefix) + max_len > 30:
+        return False, "طول بخش تصادفی باید بین ۲ تا ۳۰ (منهای طول پیشوند) باشد."
+    rule_error = _coupon_rule_error(kind, value, max_uses)
+    if rule_error:
+        return False, rule_error
+
+    codes: list[str] = []
+    seen: set[str] = set()
+    with db() as c:
+        for _ in range(count):
+            created = None
+            for _attempt in range(80):
+                length = min_len if min_len == max_len else secrets.choice(
+                    range(min_len, max_len + 1)
+                )
+                candidate = prefix + "".join(secrets.choice(COUPON_CODE_ALPHABET) for _ in range(length))
+                if candidate in seen:
+                    continue
+                exists = c.execute("SELECT 1 FROM coupons WHERE code=?", (candidate,)).fetchone()
+                if exists:
+                    continue
+                try:
+                    c.execute(
+                        "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
+                        "created_at,expires_at,min_amount,max_discount) "
+                        "VALUES(?,?,?,?,0,1,?,?,?,?)",
+                        (candidate, kind, value, max_uses, now(), expires_at or None,
+                         min_amount, max_discount),
+                    )
+                except INTEGRITY_ERRORS:
+                    continue
+                created = candidate
+                break
+            if not created:
+                raise RuntimeError("فضای کدهای تصادفی کافی نیست؛ طول یا تعداد را کم کن.")
+            seen.add(created)
+            codes.append(created)
+    return True, codes
+
+
 def create_coupon(
     code: str,
     kind: str,
@@ -4495,19 +4591,9 @@ def create_coupon(
     min_amount = max(0, int(min_amount or 0))
     max_discount = max(0, int(max_discount or 0))
 
-    if kind == KIND_PERCENT:
-        if not (0 < value <= 100):
-            return False, "درصد باید بین ۱ تا ۱۰۰ باشد."
-    elif kind == KIND_WALLET:
-        if not (WALLET_CODE_MIN <= value <= WALLET_CODE_MAX):
-            return False, (
-                f"مبلغ هدیه باید بین {money(WALLET_CODE_MIN)} و {money(WALLET_CODE_MAX)} باشد."
-            )
-        if max_uses <= 0:
-            return False, "کد هدیه نقدی باید سقف استفاده داشته باشد (حداقل ۱)."
-    else:  # KIND_FIXED
-        if value <= 0:
-            return False, "مبلغ کد باید بزرگ‌تر از صفر باشد."
+    rule_error = _coupon_rule_error(kind, value, max_uses)
+    if rule_error:
+        return False, rule_error
 
     try:
         with db() as c:
