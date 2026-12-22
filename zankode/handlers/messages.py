@@ -4,6 +4,7 @@
 from ..config import *
 from .. import config as cfg
 from ..utils import *
+from types import SimpleNamespace
 from ..storage import *
 from ..roles import CAP_TICKETS, can_action
 from ..notify import notify_admins_copy, resolve_admin_alerts
@@ -397,6 +398,39 @@ USER_ACTION_NAMES = frozenset({
 })
 
 
+class _ScreenTarget:
+    """Callback-query-like target so a screen can be re-rendered after a text input.
+
+    After the admin types a value into a prompt, replying with the page the
+    button came from (plan, product, stock, ticket, settings…) keeps navigation
+    in place instead of dropping the admin back to the main panel.
+    """
+
+    def __init__(self, context, aid: int, message):
+        self._context = context
+        self.from_user = SimpleNamespace(id=aid)
+        self.message = message
+
+    async def edit_message_text(self, text, **kwargs):
+        return await self._context.bot.send_message(self.from_user.id, text, **kwargs)
+
+    async def answer(self, *args, **kwargs):
+        return None
+
+
+async def return_to_screen(context, aid: int, message, callback_data: str) -> None:
+    from .admin import admin_callback
+    target = _ScreenTarget(context, aid, message)
+    try:
+        await admin_callback(target, context, callback_data)
+    except Exception:
+        log.exception("return_to_screen failed for %s", callback_data)
+        try:
+            await message.reply_text("✅ ذخیره شد.", reply_markup=admin_kb(aid))
+        except TelegramError:
+            pass
+
+
 async def admin_action(update, context, a) -> bool:
     m = update.effective_message
     aid = update.effective_user.id
@@ -568,7 +602,7 @@ async def admin_action(update, context, a) -> bool:
             if o["plan_id"]:
                 await check_low_stock(context.bot, int(o["plan_id"]))
             clear_action(aid); audit(aid, "manual_deliver", f"{oid}:expires={o['expires_at']}")
-            await m.reply_text(f"🎉 سفارش #{oid} تحویل شد.", reply_markup=admin_kb(aid))
+            await return_to_screen(context, aid, m, f"a:order:{oid}")
         else:
             await m.reply_text("❌ ارسال نشد؛ شاید کاربر ربات رو بلاک کرده.")
         return True
@@ -579,7 +613,10 @@ async def admin_action(update, context, a) -> bool:
         if oid is not None:
             await reject(context, oid, m.text.strip()[:500], actor=aid)
         clear_action(aid)
-        await m.reply_text("❌ سفارش رد شد.", reply_markup=admin_kb(aid))
+        if oid is not None:
+            await return_to_screen(context, aid, m, f"a:order:{oid}")
+        else:
+            await m.reply_text("❌ سفارش رد شد.", reply_markup=admin_kb(aid))
         return True
 
     if name == "plan_add":
@@ -620,7 +657,7 @@ async def admin_action(update, context, a) -> bool:
             )
         clear_action(aid)
         audit(aid, "plan_add", f"product={product_id}:{title}:{duration}d")
-        await m.reply_text("✅ تنوع/پلن ساخته شد.", reply_markup=admin_kb(aid))
+        await return_to_screen(context, aid, m, f"a:product:{int(product_id)}")
         return True
 
     if name == "product_add":
@@ -636,13 +673,7 @@ async def admin_action(update, context, a) -> bool:
         pid = create_product(title, category_id=category_id, kind="vpn", description=desc)
         clear_action(aid)
         audit(aid, "product_add", f"{pid}:{title}")
-        await m.reply_text(
-            "✅ محصول ساخته شد. حالا نوع، دسته و پلن‌ها را تنظیم کن.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🧩 مدیریت محصول", callback_data=f"a:product:{pid}")],
-                [InlineKeyboardButton("🛡 پنل مدیریت", callback_data="a:panel")],
-            ]),
-        )
+        await return_to_screen(context, aid, m, f"a:product:{pid}")
         return True
 
     if name in ("product_edit_title", "product_edit_desc"):
@@ -660,12 +691,7 @@ async def admin_action(update, context, a) -> bool:
             update_product(pid, description=value[:2000])
         clear_action(aid)
         audit(aid, "product_edit", f"{pid}:{name}")
-        await m.reply_text(
-            "✅ محصول ویرایش شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🧩 مدیریت محصول", callback_data=f"a:product:{pid}")],
-            ]),
-        )
+        await return_to_screen(context, aid, m, f"a:product:{pid}")
         return True
 
     if name == "cat_add":
@@ -677,12 +703,7 @@ async def admin_action(update, context, a) -> bool:
         cid = create_plan_category(title)
         clear_action(aid)
         audit(aid, "category_add", f"{cid}:{title[:80]}")
-        await m.reply_text(
-            "✅ دسته‌بندی ساخته شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🗂 دسته‌بندی‌ها", callback_data="a:cats")],
-            ]),
-        )
+        await return_to_screen(context, aid, m, "a:cats")
         return True
 
     if name == "cat_edit":
@@ -696,12 +717,7 @@ async def admin_action(update, context, a) -> bool:
         update_plan_category(cid, title=m.text.strip()[:100])
         clear_action(aid)
         audit(aid, "category_edit", f"{cid}")
-        await m.reply_text(
-            "✅ دسته‌بندی ویرایش شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🗂 دسته‌بندی‌ها", callback_data="a:cats")],
-            ]),
-        )
+        await return_to_screen(context, aid, m, f"a:cat:{int(cid)}")
         return True
 
     if name == "plan_bulk_inbounds":
@@ -793,7 +809,7 @@ async def admin_action(update, context, a) -> bool:
         with db() as c:
             c.execute(f"UPDATE plans SET {col}=?,updated_at=? WHERE id=?", (val, now(), pid))
         clear_action(aid); audit(aid, "plan_edit", f"{pid}:{field}")
-        await m.reply_text("✅ پلن ویرایش شد.", reply_markup=admin_kb(aid)); return True
+        await return_to_screen(context, aid, m, f"a:plan:{int(pid)}"); return True
 
     if name == "test_stock_add":
         if not m.text:
@@ -806,14 +822,7 @@ async def admin_action(update, context, a) -> bool:
         await check_test_low_stock(context.bot)
         clear_action(aid)
         audit(aid, "test_stock_add", str(n))
-        await m.reply_text(
-            f"✅ {n} کانفیگ تست اضافه شد.\n"
-            f"📦 موجودی فعلی تست: {test_stock_count()}",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🧪 مدیریت تست", callback_data="a:teststock")],
-                [InlineKeyboardButton("🛡 پنل مدیریت", callback_data="a:panel")],
-            ])
-        )
+        await return_to_screen(context, aid, m, "a:teststock")
         return True
 
     if name == "stock_add":
@@ -823,10 +832,8 @@ async def admin_action(update, context, a) -> bool:
         n = add_stock(pid, configs)
         await check_low_stock(context.bot, pid)
         clear_action(aid); audit(aid, "stock_add", f"{pid}:{n}")
-        await m.reply_text(
-            f"⚡ {n} کانفیگ اضافه شد. موجودی فعلی: {stock_count(pid)}",
-            reply_markup=admin_kb(aid)
-        ); return True
+        await return_to_screen(context, aid, m, f"a:stockp:{int(pid)}")
+        return True
 
     if name == "coupon_add":
         if not m.text: return True
@@ -856,7 +863,8 @@ async def admin_action(update, context, a) -> bool:
         if not ok:
             await m.reply_text(f"❌ {result}"); return True
         clear_action(aid); audit(aid, "coupon_add", result)
-        await m.reply_text("✅ کد ساخته شد.", reply_markup=admin_kb(aid)); return True
+        await return_to_screen(context, aid, m, "a:coupons")
+        return True
 
     if name == "coupon_step":
         if not m.text:
@@ -925,12 +933,7 @@ async def admin_action(update, context, a) -> bool:
                 return True
             clear_action(aid)
             audit(aid, "coupon_add", f"{kind}:{result}")
-            await m.reply_text(
-                f"✅ کد <b>{esc(result)}</b> ساخته شد.\n"
-                f"نوع: {COUPON_KIND_LABELS.get(kind, kind)}",
-                parse_mode="HTML",
-                reply_markup=admin_kb(aid),
-            )
+            await return_to_screen(context, aid, m, "a:coupons")
             return True
         clear_action(aid)
         return True
@@ -944,12 +947,7 @@ async def admin_action(update, context, a) -> bool:
             return True
         set_setting("wheel_cost", str(value))
         clear_action(aid); audit(aid, "wheel_cost", str(value))
-        await m.reply_text(
-            "✅ هزینه چرخش ذخیره شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")]
-            ]),
-        )
+        await return_to_screen(context, aid, m, "a:wheel")
         return True
 
     if name == "wheel_cooldown":
@@ -960,12 +958,7 @@ async def admin_action(update, context, a) -> bool:
             return True
         set_setting("wheel_cooldown_hours", str(value))
         clear_action(aid); audit(aid, "wheel_cooldown", str(value))
-        await m.reply_text(
-            "✅ فاصله چرخش‌ها ذخیره شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")]
-            ]),
-        )
+        await return_to_screen(context, aid, m, "a:wheel")
         return True
 
     # ---------------------------- Referral program ----------------------------
@@ -999,12 +992,7 @@ async def admin_action(update, context, a) -> bool:
         set_setting(keys[name], str(value))
         clear_action(aid)
         audit(aid, name, str(value))
-        await m.reply_text(
-            "✅ ذخیره شد.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🎁 برنامه دعوت", callback_data="a:referral")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:referral")
         return True
 
     if name == "wheel_prize_add":
@@ -1042,13 +1030,7 @@ async def admin_action(update, context, a) -> bool:
             return True
 
         clear_action(aid); audit(aid, "wheel_prize_add", label[:40])
-        await m.reply_text(
-            f"✅ سکتور اضافه شد. ({len(stored)} سکتور)",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("✏️ سکتورها", callback_data="a:wprizes")],
-                [InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel")],
-            ]),
-        )
+        await return_to_screen(context, aid, m, "a:wprizes")
         return True
 
     if name == "target_broadcast":
@@ -1198,14 +1180,7 @@ async def admin_action(update, context, a) -> bool:
         set_user_note(uid, value)
         clear_action(aid)
         audit(aid, "user_note_set", f"{uid}:{'saved' if value else 'deleted'}")
-
-        await m.reply_text(
-            "✅ یادداشت ذخیره شد." if value else "🗑 یادداشت پاک شد.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("👤 پروفایل کاربر", callback_data=f"a:user:{uid}")],
-                [InlineKeyboardButton("🛡 پنل", callback_data="a:panel")],
-            ])
-        )
+        await return_to_screen(context, aid, m, f"a:user:{int(uid)}")
         return True
 
     if name == "user_search":
@@ -1243,12 +1218,7 @@ async def admin_action(update, context, a) -> bool:
             return True
         clear_action(aid)
         audit(aid, "card_add", f"card={card_id}")
-        await m.reply_text(
-            "✅ کارت اضافه شد.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("💳 کارت‌های پرداخت", callback_data="a:cards")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:cards")
         return True
 
     if name == "card_edit":
@@ -1264,12 +1234,7 @@ async def admin_action(update, context, a) -> bool:
             await m.reply_text(f"❌ {error}")
             return True
         clear_action(aid)
-        await m.reply_text(
-            "✅ ذخیره شد.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("💳 کارت", callback_data=f"a:card:{card['id']}")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, f"a:card:{int(card['id'])}")
         return True
 
     if name == "crypto_rate":
@@ -1281,12 +1246,7 @@ async def admin_action(update, context, a) -> bool:
         set_setting("crypto_rate_updated_at", now())
         clear_action(aid)
         audit(aid, "crypto_rate", str(value))
-        await m.reply_text(
-            f"✅ نرخ ذخیره شد: {money(value)} برای هر تتر",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:crypto")
         return True
 
     if name == "crypto_ttl":
@@ -1299,12 +1259,7 @@ async def admin_action(update, context, a) -> bool:
         set_setting("crypto_invoice_ttl_minutes", str(value))
         clear_action(aid)
         audit(aid, "crypto_ttl", str(value))
-        await m.reply_text(
-            f"✅ مهلت پرداخت فاکتور کریپتو: {value} دقیقه",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:crypto")
         return True
 
     if name == "crypto_withdraw":
@@ -1320,14 +1275,7 @@ async def admin_action(update, context, a) -> bool:
             )
             return True
         clear_action(aid)
-        await m.reply_text(
-            "✅ آدرس مقصد برداشت ذخیره شد:\n"
-            f"<code>{esc(crypto_pay.withdraw_address(chain_key))}</code>",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🏦 برداشت‌ها", callback_data="a:paywithdraw")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:paywithdraw")
         return True
 
     if name == "crypto_seedpool":
@@ -1342,12 +1290,7 @@ async def admin_action(update, context, a) -> bool:
             await m.reply_text(f"❌ {error}")
             return True
         audit(aid, "crypto_seed_pool", f"{chain_key};{created}")
-        await m.reply_text(
-            f"✅ {created} آدرس جدید برای {crypto_pay.chain_label(chain_key)} ساخته شد.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("💠 پرداخت کریپتو", callback_data="a:crypto")
-            ]]),
-        )
+        await return_to_screen(context, aid, m, "a:crypto")
         return True
 
     if name == "setting":
@@ -1509,7 +1452,7 @@ async def admin_action(update, context, a) -> bool:
         set_setting(payload, raw[:1500])
         clear_action(aid)
         audit(aid, "setting", payload)
-        await m.reply_text("✅ تنظیم ذخیره شد.", reply_markup=admin_kb(aid))
+        await return_to_screen(context, aid, m, "a:settings")
         return True
 
     if name == "xui_new_client":
@@ -1553,13 +1496,7 @@ async def admin_action(update, context, a) -> bool:
                 comment="created from bot",
             )
             audit(aid, "xui_client_create", f"{email};inb={inbound_ids};gb={gb}")
-            await m.reply_text(
-                f"✅ کلاینت <code>{esc(email)}</code> ساخته شد.",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("👥 لیست کلاینت‌ها", callback_data="a:xuic:1")],
-                ]),
-            )
+            await return_to_screen(context, aid, m, "a:xuic:1")
         except Exception as exc:
             await m.reply_text(f"⛔ ساخت ناموفق:\n<code>{esc(str(exc)[:200])}</code>", parse_mode="HTML")
         return True
@@ -1585,12 +1522,7 @@ async def admin_action(update, context, a) -> bool:
             else:
                 await set_client_expiry_days(xui, email, value)
             audit(aid, name, f"{email};value={value}")
-            await m.reply_text(
-                "✅ ذخیره شد.",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("👤 مشاهده کلاینت", callback_data=f"a:xuiv:{tok}")],
-                ]),
-            )
+            await return_to_screen(context, aid, m, f"a:xuiv:{tok}")
         except Exception as exc:
             await m.reply_text(f"⛔ خطا:\n<code>{esc(str(exc)[:200])}</code>", parse_mode="HTML")
         return True
@@ -1616,7 +1548,8 @@ async def admin_action(update, context, a) -> bool:
             await m.reply_text("❌ ارسال پاسخ ناموفق بود؛ دوباره تلاش کن.")
             return True
         clear_action(aid); audit(aid, "ticket_reply", str(t["id"]))
-        await m.reply_text("✅ پاسخ ارسال شد.", reply_markup=admin_kb(aid)); return True
+        await return_to_screen(context, aid, m, f"a:ticket:{int(t['id'])}")
+        return True
 
     if name == "ticket_note":
         tid = to_int(payload)
@@ -1632,10 +1565,7 @@ async def admin_action(update, context, a) -> bool:
             body=body[:800], tg_message_id=m.message_id,
         )
         clear_action(aid); audit(aid, "ticket_note", str(t["id"]))
-        await m.reply_text(
-            "✅ یادداشت داخلی ثبت شد؛ کاربر آن را نمی‌بیند.",
-            reply_markup=admin_kb(aid),
-        )
+        await return_to_screen(context, aid, m, f"a:ticket:{int(t['id'])}")
         return True
 
     if name == "ticket_search":

@@ -144,7 +144,16 @@ async def notify_referral_qualified(
 
 async def check_low_stock(bot, pid: int):
     p = get_plan(pid)
-    if not p or plan_is_manual(p):
+    if not p:
+        return
+    # Only an active inventory plan can run out of config stock. XUI plans are
+    # provisioned on the panel, manual plans have no stock, and a disabled plan
+    # or disabled product must never alert.
+    if not int(p["is_active"] or 0):
+        return
+    if not plan_uses_inventory(p):
+        return
+    if p["product_id"] and p["product_is_active"] is not None and not int(p["product_is_active"] or 0):
         return
     threshold_raw = to_int(setting("low_stock_threshold", "3"))
     threshold = max(0, threshold_raw if threshold_raw is not None else 3)
