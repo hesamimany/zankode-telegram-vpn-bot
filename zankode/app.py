@@ -24,6 +24,7 @@ from .handlers.commands import (
 )
 from .handlers.router import callbacks
 from .handlers.messages import receipt_photo, messages
+from .handlers.admin_views import schedule_unfinished_broadcasts
 
 async def errors(update: object, context: ContextTypes.DEFAULT_TYPE):
     log.exception("Unhandled error", exc_info=context.error)
@@ -121,6 +122,12 @@ async def post_init(app: Application):
     # Maintenance must start even if an optional Telegram startup call fails.
     if "operations_task" not in app.bot_data:
         app.bot_data["operations_task"] = asyncio.create_task(operations_watch_loop(app), name="operations-watch")
+    try:
+        resumed = schedule_unfinished_broadcasts(app)
+        if resumed:
+            log.warning("resumed %s unfinished broadcast job(s)", resumed)
+    except Exception:
+        log.exception("could not resume unfinished broadcasts")
     # The crypto watcher is its own task: a slow chain RPC must never delay
     # receipts, deliveries or reports.
     if "crypto_task" not in app.bot_data:

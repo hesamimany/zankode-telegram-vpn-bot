@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """Admin rendering, exports, list views, and broadcast helpers."""
 
+import asyncio
+import json
+import time
+
 from ..config import *
 from ..utils import *
 from ..storage import *
@@ -176,6 +180,118 @@ def _retry_after_seconds(exc: RetryAfter) -> float:
     except Exception:
         return 1.0
 
+BROADCAST_DELAY_SECONDS = 0.05
+BROADCAST_PROGRESS_EVERY = 25
+BROADCAST_PERSIST_EVERY = 10
+BROADCAST_CANCEL_CHECK_EVERY = 10
+BROADCAST_PENDING_TTL_SECONDS = 30 * 60
+_DEAD_CHAT_HINTS = (
+    "chat not found", "user is deactivated", "user not found",
+    "bot was blocked", "blocked by the user", "peer_id_invalid",
+    "user_not_participant", "forbidden",
+)
+_SEGMENT_LABELS = {
+    "all": "همه کاربران",
+    "buyers": "همه خریداران",
+    "no_purchase": "بدون خرید",
+    "active": "سرویس فعال",
+    "expiring3": "انقضا ۳ روز",
+    "vip": "VIP",
+    "loyal": "وفادار",
+    "lost": "از‌دست‌رفته",
+    "suspicious": "مشکوک",
+}
+
+
+def segment_display_label(segment: str) -> str:
+    s = str(segment or "")
+    if s.startswith("plan_"):
+        pid = to_int(s[5:])
+        p = get_plan(pid) if pid else None
+        return f"پلن {p['display_title'] or p['title']}" if p else s
+    return _SEGMENT_LABELS.get(s, s or "—")
+
+
+def create_broadcast_pending(aid: int, *, scope: str, segment: str,
+                             from_chat_id: int, message_id: int, count: int) -> dict:
+    payload = {
+        "scope": scope,
+        "segment": segment or "",
+        "from_chat_id": int(from_chat_id),
+        "message_id": int(message_id),
+        "count": int(count),
+        "created_ts": time.time(),
+    }
+    set_setting(f"broadcast_pending_{int(aid)}", json.dumps(payload))
+    return payload
+
+
+def load_broadcast_pending(aid: int) -> Optional[dict]:
+    raw = setting(f"broadcast_pending_{int(aid)}", "")
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except Exception:
+        return None
+    if time.time() - float(data.get("created_ts") or 0) > BROADCAST_PENDING_TTL_SECONDS:
+        clear_broadcast_pending(aid)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def clear_broadcast_pending(aid: int) -> None:
+    set_setting(f"broadcast_pending_{int(aid)}", "")
+
+
+def broadcast_confirm_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ ارسال به گیرندگان", callback_data="a:bcsend", style="success")],
+        [InlineKeyboardButton("🧪 ارسال تست به خودم", callback_data="a:bctest", style="primary")],
+        [InlineKeyboardButton("❌ انصراف", callback_data="a:bccancel", style="danger")],
+    ])
+
+
+def _is_dead_chat_error(exc) -> bool:
+    text = str(exc).lower()
+    return any(hint in text for hint in _DEAD_CHAT_HINTS)
+
+
+async def deliver_broadcast_copy(
+    bot, *, chat_id: int, from_chat_id: int, message_id: int, max_attempts: int = 3
+) -> str:
+    """One broadcast copy classified as ok / dead / bad / flood / transient.
+
+    `dead` means Telegram says the chat is gone (blocked bot, deactivated, chat
+    not found); those users are flagged so later broadcasts skip them.
+    """
+    for attempt in range(max_attempts):
+        try:
+            await bot.copy_message(
+                chat_id=chat_id,
+                from_chat_id=from_chat_id,
+                message_id=message_id,
+            )
+            return "ok"
+        except RetryAfter as exc:
+            if attempt >= max_attempts - 1:
+                return "flood"
+            await asyncio.sleep(min(60.0, _retry_after_seconds(exc) + 0.5))
+        except Forbidden:
+            return "dead"
+        except BadRequest as exc:
+            return "dead" if _is_dead_chat_error(exc) else "bad"
+        except NetworkError:
+            if attempt >= max_attempts - 1:
+                return "transient"
+            await asyncio.sleep(1.0 + attempt)
+        except TelegramError:
+            if attempt >= max_attempts - 1:
+                return "transient"
+            await asyncio.sleep(0.75 + attempt)
+    return "transient"
+
+
 async def copy_message_with_retry(
     bot,
     *,
@@ -183,70 +299,223 @@ async def copy_message_with_retry(
     from_chat_id: int,
     message_id: int,
 ) -> bool:
-    for attempt in range(3):
-        try:
-            await bot.copy_message(
-                chat_id=chat_id,
-                from_chat_id=from_chat_id,
-                message_id=message_id,
-            )
-            return True
-        except RetryAfter as exc:
-            if attempt >= 2:
-                return False
-            await asyncio.sleep(min(60.0, _retry_after_seconds(exc) + 0.5))
-        except NetworkError:
-            if attempt >= 2:
-                return False
-            await asyncio.sleep(1.0 + attempt)
-        except (Forbidden, BadRequest):
-            return False
-        except TelegramError:
-            if attempt >= 2:
-                return False
-            await asyncio.sleep(0.75 + attempt)
-    return False
+    """Boolean wrapper kept for callers that only need success/failure."""
+    return await deliver_broadcast_copy(
+        bot, chat_id=chat_id, from_chat_id=from_chat_id, message_id=message_id
+    ) == "ok"
+
 
 def _broadcast_lock(context) -> asyncio.Lock:
-    lock = context.application.bot_data.get("broadcast_lock")
+    app = getattr(context, "application", context)
+    bot_data = app.bot_data
+    lock = bot_data.get("broadcast_lock")
     if lock is None:
         lock = asyncio.Lock()
-        context.application.bot_data["broadcast_lock"] = lock
+        bot_data["broadcast_lock"] = lock
     return lock
 
-async def broadcast_to_ids(update, context, ids: list[int], label: str, actor: Optional[int] = None):
-    async with _broadcast_lock(context):
-        m = update.effective_message
-        ids = list(dict.fromkeys(int(x) for x in ids))
-        status = await m.reply_text(f"🎯 ارسال به {len(ids)} کاربر ({label}) شروع شد...")
-        ok = fail = 0
 
-        for i, uid in enumerate(ids, 1):
-            sent = await copy_message_with_retry(
-                context.bot,
-                chat_id=uid,
-                from_chat_id=m.chat_id,
-                message_id=m.message_id,
-            )
-            if sent:
-                ok += 1
-            else:
-                fail += 1
+def _broadcast_title(job) -> str:
+    if str(job["kind"] or "") == "segment":
+        return segment_display_label(str(job["label"] or ""))
+    return "همه کاربران"
 
-            await asyncio.sleep(0.08)
 
-            if i % 50 == 0:
+def _broadcast_progress_text(job, cursor: int, total: int, sent: int,
+                             blocked: int, failed: int, *,
+                             final_status: str = "") -> str:
+    title = esc(_broadcast_title(job))
+    if final_status == "cancelled":
+        return (
+            "⏹ <b>ارسال متوقف شد</b>\n"
+            f"🎯 گیرندگان: <b>{title}</b>\n"
+            f"📊 پیشرفت: <b>{cursor}</b> از <b>{total}</b>\n"
+            f"✅ موفق: <b>{sent}</b>\n"
+            f"⛔ بلاک/حذف‌شده: <b>{blocked}</b>\n"
+            f"❌ ناموفق: <b>{failed}</b>"
+        )
+    if final_status == "done":
+        return (
+            "✅ <b>تمام شد.</b>\n"
+            f"🎯 گیرندگان: <b>{title}</b>\n"
+            f"📊 پیشرفت: <b>{cursor}</b> از <b>{total}</b>\n"
+            f"✅ موفق: <b>{sent}</b>\n"
+            f"⛔ بلاک/حذف‌شده: <b>{blocked}</b> (از ارسال‌های بعدی حذف شدند)\n"
+            f"❌ ناموفق: <b>{failed}</b>"
+        )
+    if final_status == "failed":
+        return (
+            "⚠️ <b>ارسال ناتمام ماند</b>\n"
+            f"🎯 گیرندگان: <b>{title}</b>\n"
+            f"📊 پیشرفت: <b>{cursor}</b> از <b>{total}</b>\n"
+            f"✅ موفق: <b>{sent}</b> • ⛔ {blocked} • ❌ {failed}"
+        )
+    return (
+        f"📢 <b>ارسال {title}</b>\n"
+        f"📊 پیشرفت: <b>{cursor}</b> از <b>{total}</b>\n"
+        f"✅ {sent} • ⛔ {blocked} • ❌ {failed}"
+    )
+
+
+async def run_broadcast_job(bot, application, job_id: int) -> None:
+    """Drive one persistent broadcast job; safe to resume after a restart.
+
+    Progress (cursor + counters) is stored in `broadcast_jobs`; dead chats are
+    flagged `is_blocked=1` so they never fail again; cancellation is checked
+    through the job row, so the job can be stopped from any admin message.
+    """
+    async with _broadcast_lock(application):
+        job = get_broadcast_job(job_id)
+        if not job or str(job["status"] or "") not in ("running", "cancelling"):
+            return
+        try:
+            recipients = json.loads(str(job["recipients"] or "[]"))
+            recipients = [int(x) for x in recipients]
+        except Exception:
+            recipients = []
+        total = len(recipients)
+        cursor = int(job["cursor"] or 0)
+        sent = int(job["sent"] or 0)
+        blocked = int(job["blocked"] or 0)
+        failed = int(job["failed"] or 0)
+        status_chat = job["status_chat_id"]
+        status_msg = job["status_message_id"]
+        from_chat_id = int(job["from_chat_id"])
+        message_id = int(job["message_id"])
+
+        if status_chat and not status_msg:
+            try:
+                sent_msg = await bot.send_message(
+                    int(status_chat),
+                    _broadcast_progress_text(job, cursor, total, sent, blocked, failed),
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton("⏹ توقف ارسال", callback_data=f"a:bcstop:{job_id}")
+                    ]]),
+                )
+                status_msg = getattr(sent_msg, "message_id", None)
+                if status_msg:
+                    set_broadcast_job_status_message(job_id, int(status_msg))
+            except TelegramError:
+                log.warning("broadcast job %s: could not send status message", job_id)
+
+        dead_batch: list[int] = []
+        last_edit = 0.0
+        cancelled = str(job["status"] or "") == "cancelling"
+        try:
+            for index in range(cursor, total):
+                if not cancelled and (index - cursor) % BROADCAST_CANCEL_CHECK_EVERY == 0:
+                    if broadcast_job_status(job_id) == "cancelling":
+                        cancelled = True
+                        break
+                outcome = await deliver_broadcast_copy(
+                    bot, chat_id=int(recipients[index]),
+                    from_chat_id=from_chat_id, message_id=message_id,
+                )
+                if outcome == "ok":
+                    sent += 1
+                elif outcome == "dead":
+                    blocked += 1
+                    dead_batch.append(int(recipients[index]))
+                    if len(dead_batch) >= 20:
+                        flag_users_blocked(dead_batch)
+                        dead_batch.clear()
+                else:
+                    failed += 1
+                cursor = index + 1
+
+                if cursor % BROADCAST_PERSIST_EVERY == 0:
+                    update_broadcast_job_progress(job_id, cursor, sent, blocked, failed)
+
+                now_mono = time.monotonic()
+                if (
+                    status_chat and status_msg
+                    and (cursor % BROADCAST_PROGRESS_EVERY == 0 or now_mono - last_edit >= 4.0)
+                ):
+                    last_edit = now_mono
+                    try:
+                        await bot.edit_message_text(
+                            chat_id=int(status_chat), message_id=int(status_msg),
+                            text=_broadcast_progress_text(job, cursor, total, sent, blocked, failed),
+                            parse_mode="HTML",
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("⏹ توقف ارسال", callback_data=f"a:bcstop:{job_id}")
+                            ]]),
+                        )
+                    except TelegramError:
+                        pass
+                await asyncio.sleep(BROADCAST_DELAY_SECONDS)
+
+            if dead_batch:
+                flag_users_blocked(dead_batch)
+            if broadcast_job_status(job_id) == "cancelling":
+                cancelled = True
+            final_status = "cancelled" if cancelled else "done"
+            update_broadcast_job_progress(job_id, cursor, sent, blocked, failed)
+            finish_broadcast_job(job_id, final_status)
+            audit(job["actor_id"], "broadcast",
+                  f"{job['kind']}:{job['label']}:{sent}/{blocked}/{failed}:{final_status}")
+            if status_chat and status_msg:
                 try:
-                    await status.edit_text(f"🎯 {i}/{len(ids)} • ✅ {ok} • ❌ {fail}")
+                    await bot.edit_message_text(
+                        chat_id=int(status_chat), message_id=int(status_msg),
+                        text=_broadcast_progress_text(
+                            job, cursor, total, sent, blocked, failed,
+                            final_status=final_status,
+                        ),
+                        parse_mode="HTML",
+                        reply_markup=admin_kb(int(job["actor_id"])) if job["actor_id"] else None,
+                    )
+                except TelegramError:
+                    pass
+        except asyncio.CancelledError:
+            update_broadcast_job_progress(job_id, cursor, sent, blocked, failed)
+            raise
+        except Exception as exc:
+            log.exception("broadcast job %s failed", job_id)
+            update_broadcast_job_progress(job_id, cursor, sent, blocked, failed)
+            finish_broadcast_job(job_id, "failed", str(exc)[:500])
+            if status_chat and status_msg:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=int(status_chat), message_id=int(status_msg),
+                        text=_broadcast_progress_text(
+                            job, cursor, total, sent, blocked, failed,
+                            final_status="failed",
+                        ),
+                        parse_mode="HTML",
+                    )
                 except TelegramError:
                     pass
 
-        try:
-            await status.edit_text(f"✅ پایان ارسال {label}\nموفق: {ok}\nناموفق: {fail}")
-        except TelegramError:
-            pass
 
-        audit(actor, "target_broadcast", f"{label}:{ok}/{fail}")
+def start_broadcast_job(
+    application, bot, *, actor_id: int, kind: str, label: str,
+    from_chat_id: int, message_id: int, recipients: list[int],
+    status_chat_id: Optional[int] = None,
+) -> int:
+    """Persist a broadcast job and run it in the background."""
+    job_id = create_broadcast_job(
+        actor_id, kind, label, from_chat_id, message_id, recipients,
+        status_chat_id=status_chat_id if status_chat_id is not None else actor_id,
+    )
+    application.create_task(
+        run_broadcast_job(bot, application, job_id),
+        name=f"broadcast-{job_id}",
+    )
+    return job_id
+
+
+def schedule_unfinished_broadcasts(app) -> int:
+    """Resume jobs that were running when the process stopped."""
+    resumed = 0
+    for job in unfinished_broadcast_jobs():
+        app.create_task(
+            run_broadcast_job(app.bot, app, int(job["id"])),
+            name=f"resume-broadcast-{job['id']}",
+        )
+        resumed += 1
+    return resumed
 async def render_orders(q, status: Optional[str], page: int, title: str):
     rows_data = list_orders(status, page)
     has_next = len(rows_data) > PAGE_SIZE

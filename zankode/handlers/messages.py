@@ -20,7 +20,7 @@ from .xuiactions import email_for
 from ..xuimanage import set_client_expiry_days, set_client_quota
 from ..xui import XUIClient, bytes_from_gb
 from .admin_views import *
-from .admin_views import _config_preview, _broadcast_lock
+from .admin_views import _config_preview
 from .admin import reject
 
 def _ticket_payload(m) -> tuple[str, str, str]:
@@ -391,15 +391,22 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await m.reply_text("از دکمه‌های منو استفاده کن 👇", reply_markup=main_kb(u.id))
 
+USER_ACTION_NAMES = frozenset({
+    "receipt", "wallet_receipt", "wallet_topup_amount", "gift_redeem",
+    "coupon", "bonus_code", "payer_card", "support", "ticket_comment",
+})
+
+
 async def admin_action(update, context, a) -> bool:
     m = update.effective_message
     aid = update.effective_user.id
     name = a["action"]
     payload = a["payload"] or ""
 
-    # "support" is the user-side ticket session; an admin can enter it too, and
-    # it must fall through to the user flow instead of being denied here.
-    if name == "support":
+    # These actions belong to the user flow. An admin can use the shop like a
+    # customer too, so the admin gate must let them fall through instead of
+    # answering "no access" (or hijacking the text).
+    if name in USER_ACTION_NAMES:
         return False
 
     # The callback that staged this action already passed the capability gate,
@@ -1051,12 +1058,18 @@ async def admin_action(update, context, a) -> bool:
         if not ids:
             await m.reply_text("این سگمنت دیگر کاربری ندارد.", reply_markup=admin_kb(aid))
             return True
-        context.application.create_task(
-            broadcast_to_ids(update, context, ids, segment, actor=aid),
-            update=update,
-            name=f"target-broadcast-{segment}",
+        create_broadcast_pending(
+            aid, scope="segment", segment=segment,
+            from_chat_id=m.chat_id, message_id=m.message_id, count=len(ids),
         )
-        await m.reply_text("✅ ارسال در پس‌زمینه شروع شد؛ می‌تونی هم‌زمان از ربات استفاده کنی.", reply_markup=admin_kb(aid))
+        await m.reply_text(
+            "🎯 <b>تأیید ارسال هدفمند</b>\n\n"
+            f"📌 سگمنت: <b>{esc(segment_display_label(segment))}</b>\n"
+            f"👥 گیرندگان: <b>{len(ids)}</b> کاربر\n\n"
+            "اگر پیام درست است تأیید کن تا شروع شود؛ می‌توانی اول به خودت تست بفرستی.",
+            parse_mode="HTML",
+            reply_markup=broadcast_confirm_kb(),
+        )
         return True
 
     if name == "wallet_adjust":
@@ -1651,54 +1664,22 @@ async def admin_action(update, context, a) -> bool:
         return True
 
     if name == "broadcast":
+        ids = broadcast_recipient_ids()
         clear_action(aid)
-        context.application.create_task(
-            broadcast(update, context),
-            update=update,
-            name="admin-broadcast",
+        if not ids:
+            await m.reply_text("📭 کاربر فعالی برای ارسال وجود ندارد.", reply_markup=admin_kb(aid))
+            return True
+        create_broadcast_pending(
+            aid, scope="all", segment="",
+            from_chat_id=m.chat_id, message_id=m.message_id, count=len(ids),
         )
-        await m.reply_text("✅ ارسال همگانی در پس‌زمینه شروع شد؛ پنل قفل نمی‌شود.", reply_markup=admin_kb(aid))
+        await m.reply_text(
+            "📢 <b>تأیید ارسال همگانی</b>\n\n"
+            f"👥 گیرندگان: <b>{len(ids)}</b> کاربر (بلاک‌شده‌ها کنار گذاشته شده‌اند)\n\n"
+            "تا تأیید نکنی هیچ‌چیز ارسال نمی‌شود؛ می‌توانی اول به خودت تست بفرستی.",
+            parse_mode="HTML",
+            reply_markup=broadcast_confirm_kb(),
+        )
         return True
 
     return False
-
-async def broadcast(update, context):
-    async with _broadcast_lock(context):
-        m = update.effective_message
-        with db() as c:
-            ids = [
-                r["user_id"] for r in c.execute(
-                    "SELECT user_id FROM users WHERE is_blocked=0 ORDER BY user_id"
-                ).fetchall()
-            ]
-
-        status = await m.reply_text(f"📢 ارسال به {len(ids)} کاربر شروع شد...")
-        ok = fail = 0
-
-        for i, uid in enumerate(ids, 1):
-            sent = await copy_message_with_retry(
-                context.bot,
-                chat_id=uid,
-                from_chat_id=m.chat_id,
-                message_id=m.message_id,
-            )
-            if sent:
-                ok += 1
-            else:
-                fail += 1
-
-            await asyncio.sleep(0.08)
-
-            if i % 50 == 0:
-                try:
-                    await status.edit_text(f"📢 {i}/{len(ids)}\n✅ {ok} • ❌ {fail}")
-                except TelegramError:
-                    pass
-
-        try:
-            await status.edit_text(f"✅ تمام شد.\nموفق: {ok}\nناموفق: {fail}")
-        except TelegramError:
-            pass
-
-        audit(update.effective_user.id, "broadcast", f"{ok}/{fail}")
-        await m.reply_text("🛡 پنل مدیریت", reply_markup=admin_kb(aid))

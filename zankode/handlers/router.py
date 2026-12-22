@@ -4,7 +4,7 @@
 from ..config import *
 from ..utils import is_admin
 from ..roles import can, capability_for
-from ..storage import audit, blocked, setting_on, upsert_user
+from ..storage import audit, blocked, clear_action, setting_on, upsert_user
 from ..ui import rate_limit
 from ..services import answer
 from ..forcejoin import JOIN_CALLBACK, force_join_enabled, is_member, require_join
@@ -45,6 +45,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await answer(q, "⛔ برای این بخش دسترسی ندارید.", True)
             return
         await answer(q)
+        # A new admin button press abandons any unfinished text prompt (price
+        # edit, add product, stock add…). Without this, pressing a back button
+        # leaves the old prompt armed and the next message triggers it.
+        clear_action(q.from_user.id)
         await admin_callback(q, context, data)
         return
 
@@ -57,7 +61,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if setting_on("maintenance") and not is_admin(q.from_user.id):
         await answer(q, "🛠 حالت تعمیرات فعاله.", True)
         return
-    if force_join_enabled() and not await is_member(context.bot, q.from_user.id):
+    if (
+        force_join_enabled()
+        and not is_admin(q.from_user.id)
+        and not await is_member(context.bot, q.from_user.id)
+    ):
         await require_join(context.bot, q.from_user.id, reply=q.message)
         return
 
