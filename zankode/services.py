@@ -554,6 +554,20 @@ async def crypto_watch_loop(app: Application):
 async def answer(q, text: str = "", alert: bool = False):
     try:
         await q.answer(text=text, show_alert=alert)
+        return
+    except TelegramError:
+        pass
+    # The callback router answers every press once to stop the button spinner,
+    # and Telegram rejects a second answerCallbackQuery. A warning raised by a
+    # handler after that used to vanish with no trace; deliver it as a short
+    # reply instead so "nothing happens" cannot hide a refusal.
+    if not text:
+        return
+    msg = getattr(q, "message", None)
+    if msg is None:
+        return
+    try:
+        await msg.reply_text(text)
     except TelegramError:
         pass
 

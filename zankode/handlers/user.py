@@ -951,11 +951,17 @@ async def user_callback(q, context, data: str):
             balance = int(row["wallet_balance"] or 0) if row else 0
             if balance < amount:
                 c.rollback()
-                await answer(
-                    q,
-                    f"موجودی کیف پول کافی نیست. کمبود: {money(amount - balance)}",
-                    True,
+                shortfall = (
+                    f"⚠️ موجودی کیف پول کافی نیست؛ کمبود: {money(amount - balance)}"
                 )
+                await answer(q, shortfall, True)
+                # The router already answered this callback, so Telegram drops
+                # the alert above; re-render the screen with the warning so the
+                # press always produces visible feedback.
+                if not str(o["payer_card"] or ""):
+                    await edit(q, PAYER_CARD_PROMPT + f"\n\n{shortfall}", payer_card_kb(oid))
+                else:
+                    await edit(q, payment_text(o) + f"\n\n{shortfall}", payment_kb(oid))
                 return
             paid_at = now()
             cur = c.execute(
