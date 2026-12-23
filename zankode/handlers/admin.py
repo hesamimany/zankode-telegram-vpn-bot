@@ -23,8 +23,50 @@ from ..payments.cards import (
     activate_card, delete_card, ensure_legacy_card, get_card, set_shuffle,
 )
 
+def _live_dashboards(context):
+    """The per-app registry of admins whose dashboard auto-refreshes."""
+    app = getattr(context, "application", None)
+    if app is None:
+        return None
+    return app.bot_data.setdefault(LIVE_DASHBOARDS_KEY, {})
+
+
+def _is_live_dashboard(context, aid: int) -> bool:
+    store = _live_dashboards(context)
+    return bool(store and aid in store)
+
+
+def _stop_live_dashboard(context, aid: int) -> None:
+    store = _live_dashboards(context)
+    if store:
+        store.pop(aid, None)
+
+
+def _toggle_live_dashboard(context, q, aid: int) -> bool:
+    """Turn auto-refresh on for this admin's current dashboard message, or off."""
+    store = _live_dashboards(context)
+    if store is None:
+        return False
+    if aid in store:
+        store.pop(aid, None)
+        return False
+    msg = getattr(q, "message", None)
+    chat = getattr(msg, "chat", None)
+    chat_id = getattr(chat, "id", None)
+    message_id = getattr(msg, "message_id", None)
+    if chat_id is None or message_id is None:
+        return False
+    store[aid] = {"chat_id": int(chat_id), "message_id": int(message_id)}
+    return True
+
+
 async def admin_callback(q, context, data: str):
     aid = q.from_user.id
+
+    # Navigating away from the dashboard stops its live refresh: the loop must
+    # never overwrite a screen the admin moved on to.
+    if data not in ("a:stats", "a:statslive"):
+        _stop_live_dashboard(context, aid)
 
     if data == "a:panel":
         clear_action(aid)
@@ -46,6 +88,165 @@ async def admin_callback(q, context, data: str):
         )
         return
 
+    if data == "a:inbox":
+        clear_action(aid)
+        await render_inbox(q, 0)
+        return
+
+    if data.startswith("a:inbox:"):
+        clear_action(aid)
+        await render_inbox(q, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:inboxappr:"):
+        clear_action(aid)
+        _, _, rest = data.split(":", 2)
+        try:
+            oid_s, page_s = rest.split(":", 1)
+        except ValueError:
+            oid_s, page_s = rest, "0"
+        oid = int(oid_s)
+        page = int(page_s)
+        if await _approve_core(q, context, oid):
+            try:
+                await fulfill_approved_order(context, oid, actor="admin")
+            except Exception:
+                pass
+        await render_inbox(q, page)
+        return
+
+    # ---------------- Group D: undo + batch ----------------
+
+    if data == "a:undo":
+        clear_action(aid)
+        await render_undo(q, aid)
+        return
+
+    if data.startswith("a:undook:"):
+        entry_id = to_int(data.rsplit(":", 1)[1])
+        if entry_id is None:
+            await answer(q, "مورد نامعتبر است.", True)
+            return
+        row = admin_undo_pop(entry_id, aid)
+        if not row:
+            await answer(q, "مهلت بازگردانی این مورد تمام شده یا مال شما نیست.", True)
+            await render_undo(q, aid)
+            return
+        kind = str(row["kind"])
+        entity = int(row["entity"])
+        payload = str(row["payload"] or "")
+        ok = False
+        if kind == "reject":
+            ok = undo_reject_order(entity)
+            if ok:
+                audit(aid, "undo_reject", str(entity))
+        elif kind == "block":
+            set_block(entity, payload == "1")
+            audit(aid, "undo_block", str(entity))
+            ok = True
+        elif kind == "role":
+            if payload:
+                ok = grant_admin(entity, payload, actor=aid)
+            else:
+                ok = revoke_admin(entity, actor=aid)
+            if ok:
+                audit(aid, "undo_role", f"{entity}:{payload or 'revoked'}")
+        if ok:
+            await answer(q, "↩️ بازگردانی انجام شد.")
+        else:
+            await answer(q, "این عملیات دیگر قابل بازگردانی نیست.", True)
+        await render_undo(q, aid)
+        return
+
+    if data == "a:batch":
+        clear_action(aid)
+        await render_batch(q, aid, 0)
+        return
+
+    if data.startswith("a:batchpage:"):
+        clear_action(aid)
+        await render_batch(q, aid, int(data.rsplit(":", 1)[1]))
+        return
+
+    if data.startswith("a:batchsel:"):
+        clear_action(aid)
+        oid = to_int(data.rsplit(":", 1)[1])
+        if oid is None:
+            return
+        batch_toggle(aid, oid)
+        await render_batch(q, aid, 0)
+        return
+
+    if data == "a:batchclear":
+        clear_action(aid)
+        batch_clear(aid)
+        await render_batch(q, aid, 0)
+        return
+
+    if data.startswith("a:batchdo:"):
+        clear_action(aid)
+        action = data.rsplit(":", 1)[1]
+        sel = batch_selection(aid)
+        if not sel:
+            await answer(q, "هیچ موردی انتخاب نشده.", True)
+            return
+        if action == "approve":
+            done = 0
+            for oid in sel:
+                o = get_order(oid)
+                if not o or o["status"] != AWAIT_ADMIN or not o["receipt_file_id"]:
+                    continue
+                if await _approve_core(q, context, oid):
+                    try:
+                        await fulfill_approved_order(context, oid, actor="admin")
+                    except Exception:
+                        pass
+                    done += 1
+            batch_clear(aid)
+            await answer(q, f"✅ {done} سفارش تأیید شد.")
+            await render_inbox(q, 0)
+            return
+        if action == "reject":
+            await edit(
+                q,
+                "❌ <b>رد گروهی</b>\n\nدلیل رد همهٔ موارد انتخاب‌شده را انتخاب کن:",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💸 مبلغ اشتباه", callback_data="a:batchrej:amount")],
+                    [InlineKeyboardButton("🧾 فیش نامعتبر", callback_data="a:batchrej:receipt")],
+                    [InlineKeyboardButton("♻️ فیش تکراری", callback_data="a:batchrej:duplicate")],
+                    [InlineKeyboardButton("❌ انصراف", callback_data="a:batch")],
+                ]),
+            )
+            return
+        await answer(q, "عملیات نامعتبر.", True)
+        return
+
+    if data.startswith("a:batchrej:"):
+        clear_action(aid)
+        reason_key = data.rsplit(":", 1)[1]
+        reasons = {
+            "amount": "مبلغ واریزی با سفارش مطابقت ندارد.",
+            "receipt": "فیش ارسالی معتبر یا خوانا نیست.",
+            "duplicate": "فیش تکراری است یا قبلاً استفاده شده.",
+        }
+        reason = reasons.get(reason_key, "")
+        if not reason:
+            await answer(q, "دلیل نامعتبر.", True)
+            return
+        sel = batch_selection(aid)
+        rejected = 0
+        for oid in sel:
+            o = get_order(oid)
+            if not o or o["status"] != AWAIT_ADMIN:
+                continue
+            await reject(context, oid, reason, actor=aid)
+            rejected += 1
+        batch_clear(aid)
+        await answer(q, f"❌ {rejected} سفارش رد شد.")
+        await render_inbox(q, 0)
+        return
+
+
     if data == "a:admins":
         clear_action(aid)
         await render_admins(q)
@@ -59,55 +260,60 @@ async def admin_callback(q, context, data: str):
     if data.startswith("a:agrant:"):
         _, _, s_uid, role = data.split(":", 3)
         uid = int(s_uid)
+        prev = role_of(uid)
         if not grant_admin(uid, role, actor=aid):
             await answer(q, "این نقش قابل اعطا نیست.", True)
             return
         audit(aid, "admin_grant", f"{uid}:{role}")
+        admin_undo_push(aid, "role", uid, prev or "")
         await answer(q, f"نقش «{ROLE_LABELS.get(role, role)}» اعطا شد.")
         await render_role_picker(q, uid)
         return
 
     if data.startswith("a:arevoke:"):
         uid = int(data.rsplit(":", 1)[1])
+        prev = role_of(uid)
+        if not prev:
+            await answer(q, "این کاربر نقش فعالی ندارد یا مالک است.", True)
+            return
+        await edit(
+            q,
+            "⚠️ <b>سلب دسترسی مدیریتی</b>\n\n"
+            f"واقعاً دسترسی «{role_label(uid)}» از این کاربر سلب شود؟",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    "✅ بله، سلب کن",
+                    callback_data=f"a:arevokeok:{uid}",
+                    style="danger",
+                )],
+                [InlineKeyboardButton("❌ انصراف", callback_data=f"a:arole:{uid}")],
+            ]),
+        )
+        return
+
+    if data.startswith("a:arevokeok:"):
+        uid = int(data.rsplit(":", 1)[1])
+        prev = role_of(uid)
         if not revoke_admin(uid, actor=aid):
             await answer(q, "این کاربر نقش فعالی ندارد یا مالک است.", True)
             return
         audit(aid, "admin_revoke", str(uid))
+        admin_undo_push(aid, "role", uid, prev or "")
         await answer(q, "دسترسی مدیریتی سلب شد.")
         await render_role_picker(q, uid)
         return
 
     if data == "a:stats":
-        s = dashboard_metrics()
-        xs = xui_dashboard_metrics()
-        await edit(
+        live = _is_live_dashboard(context, aid)
+        await edit(q, admin_stats_text(), admin_stats_kb(aid, live=live))
+        return
+
+    if data == "a:statslive":
+        live = _toggle_live_dashboard(context, q, aid)
+        await edit(q, admin_stats_text(), admin_stats_kb(aid, live=live))
+        await answer(
             q,
-            "📊 <b>داشبورد حرفه‌ای فروش</b>\n\n"
-            f"👥 کل کاربران: <b>{s['users']}</b>\n"
-            f"🛒 کل سفارش‌ها: <b>{s['orders']}</b>\n"
-            f"✅ خرید تکمیل‌شده: <b>{s['completed']}</b>\n"
-            f"🎯 نرخ تبدیل سفارش به خرید: <b>{s['conversion']:.1f}%</b>\n"
-            f"{divider()}\n"
-            f"💰 فروش کل: <b>{money(s['revenue'])}</b>\n"
-            f"📅 فروش ۷ روز: <b>{money(s['rev7'])}</b>\n"
-            f"🗓 فروش ۳۰ روز: <b>{money(s['rev30'])}</b>\n"
-            f"🏆 پرفروش‌ترین: <b>{esc(s['top'])}</b>\n"
-            f"{divider()}\n"
-            f"💎 سرویس فعال: <b>{s['active']}</b>\n"
-            f"🔄 تمدید موفق: <b>{s['renewals']}</b>\n"
-            f"👤 خریدار یکتا: <b>{s['buyers']}</b>\n"
-            f"❤️ مشتری برگشتی: <b>{s['repeat']}</b>\n"
-            f"💳 مانده کیف پول کاربران: <b>{money(s['wallet_total'])}</b>\n"
-            f"{divider()}\n"
-            f"🔌 سرویس‌های ثبت‌شده 3X-UI: <b>{xs['total']}</b>\n"
-            f"🟢 فعال در آخرین Sync: <b>{xs['active']}</b>\n"
-            f"⚠️ دارای خطای Sync: <b>{xs['errors']}</b>\n"
-            f"📡 مصرف ثبت‌شده: <b>{human_bytes(xs['used_bytes'])}</b>",
-            InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:stats")],
-                [InlineKeyboardButton("👑 سگمنت مشتری‌ها", callback_data="a:segments")],
-                [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
-            ])
+            "🟢 بروزرسانی زنده روشن شد." if live else "⏹ بروزرسانی زنده خاموش شد.",
         )
         return
 
@@ -248,7 +454,9 @@ async def admin_callback(q, context, data: str):
         return
 
     if data.startswith("a:wapprove:"):
-        tid = int(data.rsplit(":", 1)[1])
+        parts = data.split(":")
+        tid = int(parts[2])
+        ret_page = int(parts[3]) if len(parts) > 3 else 0
         ok, top, new_bal = approve_wallet_topup(tid, aid)
         if not ok or not top:
             await answer(
@@ -273,11 +481,13 @@ async def admin_callback(q, context, data: str):
         except TelegramError:
             pass
         await answer(q, "شارژ تأیید شد.")
-        await render_wallet_topups(q, 0)
+        await render_wallet_topups(q, ret_page)
         return
 
     if data.startswith("a:wreject:"):
-        tid = int(data.rsplit(":", 1)[1])
+        parts = data.split(":")
+        tid = int(parts[2])
+        ret_page = int(parts[3]) if len(parts) > 3 else 0
         top = get_wallet_topup(tid)
         if not top or top["status"] != "awaiting_admin":
             await answer(q, "قابل رد نیست.", True)
@@ -292,7 +502,7 @@ async def admin_callback(q, context, data: str):
                 await context.bot.send_message(int(top["user_id"]), f"❌ فیش شارژ کیف پول #{tid} تأیید نشد.", reply_markup=main_kb(int(top["user_id"])))
             except TelegramError:
                 pass
-        await render_wallet_topups(q, 0)
+        await render_wallet_topups(q, ret_page)
         return
 
     if data.startswith("a:walletadj:"):
@@ -353,6 +563,13 @@ async def admin_callback(q, context, data: str):
                     InlineKeyboardButton("📅 امروز", callback_data="a:report:today"),
                     InlineKeyboardButton("🗓 ماه جاری", callback_data="a:report:month"),
                 ],
+                [
+                    InlineKeyboardButton("📆 ۷ روز اخیر", callback_data="a:report:7d"),
+                    InlineKeyboardButton("📆 ۳۰ روز اخیر", callback_data="a:report:30d"),
+                ],
+                [
+                    InlineKeyboardButton("🗓 ماه قبل", callback_data="a:report:prevmonth"),
+                ],
                 [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
             ])
         )
@@ -369,6 +586,22 @@ async def admin_callback(q, context, data: str):
         report, _ = month_report_text(current=True)
         await edit(q, report, InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:report:month")],
+            [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
+        ]))
+        return
+
+    if data in ("a:report:7d", "a:report:30d"):
+        days = 7 if data.endswith("7d") else 30
+        await edit(q, rolling_report_text(days), InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 بروزرسانی", callback_data=data)],
+            [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
+        ]))
+        return
+
+    if data == "a:report:prevmonth":
+        report, _ = month_report_text(current=False)
+        await edit(q, report, InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:report:prevmonth")],
             [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
         ]))
         return
@@ -464,8 +697,24 @@ async def admin_callback(q, context, data: str):
         return
 
     if data.startswith("a:olist:"):
-        _, _, st, pg = data.split(":")
-        await render_orders(q, None if st == "all" else st, int(pg), "🛒 سفارش‌ها")
+        parts = data.split(":")
+        st = parts[2]
+        # formats: a:olist:{status}:{page} or a:olist:{status}:{sort}:{days}:{page}
+        try:
+            sort = parts[3] if parts[3] in ("newest", "oldest", "amount") else "newest"
+        except IndexError:
+            sort = "newest"
+        try:
+            days = int(parts[4]) if parts[4].isdigit() else 0
+        except IndexError:
+            days = 0
+        try:
+            page = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else int(parts[-1])
+        except ValueError:
+            page = 0
+        if st == "all":
+            st = None
+        await render_orders(q, st, page, "🛒 سفارش‌ها", sort=sort, days=days)
         return
 
     if data.startswith("a:order:"):
@@ -1420,8 +1669,42 @@ async def admin_callback(q, context, data: str):
             await answer(q, "ادمین قابل بلاک نیست.", True)
             return
         u = get_user(uid)
-        if u: set_block(uid, not bool(u["is_blocked"]))
+        if not u:
+            await answer(q, "کاربر پیدا نشد.", True)
+            return
+        blocked = bool(u["is_blocked"])
+        action = "رفع مسدودی" if blocked else "مسدود کردن"
+        await edit(
+            q,
+            f"⚠️ <b>{action} کاربر</b>\n\n"
+            f"👤 {esc(u['full_name'])}\n"
+            f"🆔 <code>{uid}</code>\n\n"
+            f"واقعاً {action} شود؟",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton(
+                    f"✅ بله، {action} کن",
+                    callback_data=f"a:ublockok:{uid}",
+                    style="danger" if not blocked else "success",
+                )],
+                [InlineKeyboardButton("❌ انصراف", callback_data=f"a:user:{uid}")],
+            ]),
+        )
+        return
+
+    if data.startswith("a:ublockok:"):
+        uid = int(data.rsplit(":", 1)[1])
+        if uid == ADMIN_USER_ID:
+            await answer(q, "ادمین قابل بلاک نیست.", True)
+            return
+        u = get_user(uid)
+        if not u:
+            await answer(q, "کاربر پیدا نشد.", True)
+            return
+        prev = bool(u["is_blocked"])
+        set_block(uid, not prev)
         audit(aid, "user_block", str(uid))
+        admin_undo_push(aid, "block", uid, "1" if prev else "0")
+        await answer(q, "مسدود شد." if not prev else "مسدودی رفع شد.")
         await render_user(q, uid)
         return
 
@@ -2210,27 +2493,12 @@ def atomic_reject_order(oid: int, reason: str) -> bool:
         return cur.rowcount == 1
 
 async def approve(q, context, oid: int):
-    o = get_order(oid)
-    if not o or o["status"] != AWAIT_ADMIN or not o["receipt_file_id"]:
-        await answer(
-            q,
-            stale_alert_text("receipt", oid) or "سفارش قابل تأیید نیست یا قبلاً بررسی شده.",
-            True,
-        )
+    if not await _approve_core(q, context, oid):
         return
-    if not atomic_approve_order(oid):
-        await answer(q, "سفارش هم‌زمان تغییر کرده؛ دوباره بازش کن.", True)
-        return
-    audit(q.from_user.id, "approve", str(oid))
     try:
         await q.edit_message_reply_markup(reply_markup=None)
     except TelegramError:
         pass
-    await resolve_admin_alerts(
-        context, "receipt", oid,
-        actor=q.from_user.id,
-        verdict=f"سفارش #{oid} تأیید شد",
-    )
 
     delivered = await fulfill_approved_order(context, oid, actor="admin")
     o = get_order(oid)
@@ -2251,6 +2519,28 @@ async def approve(q, context, oid: int):
     except TelegramError:
         pass
 
+
+async def _approve_core(q, context, oid: int):
+    """Validate + atomically approve + retire admin cards. Returns True on success."""
+    o = get_order(oid)
+    if not o or o["status"] != AWAIT_ADMIN or not o["receipt_file_id"]:
+        await answer(
+            q,
+            stale_alert_text("receipt", oid) or "سفارش قابل تأیید نیست یا قبلاً بررسی شده.",
+            True,
+        )
+        return False
+    if not atomic_approve_order(oid):
+        await answer(q, "سفارش هم‌زمان تغییر کرده؛ دوباره بازش کن.", True)
+        return False
+    audit(q.from_user.id, "approve", str(oid))
+    await resolve_admin_alerts(
+        context, "receipt", oid,
+        actor=q.from_user.id,
+        verdict=f"سفارش #{oid} تأیید شد",
+    )
+    return True
+
 async def reject(context, oid: int, reason: str, actor: Optional[int] = None):
     o = get_order(oid)
     if not o or o["status"] != AWAIT_ADMIN:
@@ -2258,6 +2548,8 @@ async def reject(context, oid: int, reason: str, actor: Optional[int] = None):
     if not atomic_reject_order(oid, reason):
         return
     audit(actor, "reject", f"{oid}:{reason}")
+    if actor:
+        admin_undo_push(actor, "reject", oid, reason[:200])
     await resolve_admin_alerts(
         context, "receipt", oid,
         actor=actor,

@@ -265,6 +265,10 @@ REFERRAL_MAX_INVITES = 0
 IRAN_TZ = ZoneInfo("Asia/Tehran")
 EXPIRY_WARNING_DAYS = 3
 OPERATIONS_CHECK_SECONDS = 15 * 60
+# Auto-refresh cadence for admins who opt into the live dashboard.
+DASHBOARD_REFRESH_SECONDS = 20
+# bot_data key for the per-app live-dashboard registry (admin_id -> chat/message).
+LIVE_DASHBOARDS_KEY = "live_dashboards"
 # Crypto watcher cadence. A payment is credited only after the chain's own
 # confirmation window, so polling faster than the block time buys nothing.
 CRYPTO_WATCH_SECONDS = 20

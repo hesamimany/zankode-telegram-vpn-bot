@@ -57,7 +57,8 @@ CAP_PAYMENTS = "payments.manage"
 # Longest prefix wins, so "a:testreviews:" (panel) beats "a:test" (settings).
 CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     CAP_PANEL: (
-        "a:panel", "a:more", "a:stats", "a:notifications",
+        "a:panel", "a:more", "a:stats", "a:statslive", "a:notifications", "a:inbox",
+        "a:inbox:", "a:undo", "a:undook:",
         "a:globalsearch", "a:configsearch",
         "a:fraud", "a:fraudusers:", "a:segments", "a:segmentlist:",
         "a:users", "a:user:", "a:unote:", "a:unotedel:",
@@ -69,7 +70,9 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     CAP_RECEIPTS: (
         "a:pending:", "a:orders", "a:olist:", "a:order:",
         "a:approve:", "a:reject:", "a:rej:", "a:deliver:",
-        "a:buyers:", "a:buyerorders:",
+        "a:buyers:", "a:buyerorders:", "a:inboxappr:",
+        "a:batch", "a:batchsel:", "a:batchdo", "a:batchpage:", "a:batchapprove",
+        "a:batchreject", "a:batchrej:", "a:batchclear",
     ),
     CAP_TICKETS: (
         "a:tickets:", "a:ticket:", "a:treply:", "a:tclose:", "a:tclosed:",
@@ -79,7 +82,7 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:wallets", "a:wtopups:", "a:wtopup:", "a:wapprove:", "a:wreject:",
     ),
     CAP_WALLET_ADJUST: ("a:walletadj:",),
-    CAP_MODERATE: ("a:ublock:",),
+    CAP_MODERATE: ("a:ublock:", "a:ublockok:"),
     CAP_PLANS: (
         "a:plans", "a:products", "a:padd", "a:plan:", "a:pedit:", "a:pbinb:", "a:pbinbok:",
         "a:pmode:", "a:ptoggle:", "a:pflag:", "a:pdel:", "a:pdelok:", "a:planstats:",
@@ -121,7 +124,7 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:wprizedel:", "a:wreset",
     ),
     CAP_BACKUP: ("a:backup",),
-    CAP_ADMINS: ("a:admins", "a:arole:", "a:agrant:", "a:arevoke:"),
+    CAP_ADMINS: ("a:admins", "a:arole:", "a:agrant:", "a:arevoke:", "a:arevokeok:"),
     # Card-to-card destination cards + crypto invoices. Prefix order matters
     # only for readability; resolution is longest-prefix-wins.
     CAP_PAYMENTS: (

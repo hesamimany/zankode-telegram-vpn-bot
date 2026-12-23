@@ -76,6 +76,14 @@
 - Ticket SLA jobs in the operations loop: unanswered tickets escalate to every holder of `tickets.reply` once (`ticket_sla_minutes`, default 30), quiet threads nudge the user (`ticket_nudge_days`, default 3), idle tickets auto-close with a rating prompt (`ticket_autoclose_days`, default 7). `0` disables each.
 - Ticket wording that signals an outage or a payment problem (قطعی، وصل نمی، شارژ نشد، …) raises the ticket to **فوری** once, so it does not queue behind a pricing question.
 - `docs/tickets.md` documents the ticket tables, both flows, the SLA settings and the permission mapping.
+- **Admin UI: live counters, work inbox, smarter paging, dashboard, undo and batch.**
+  - The admin main menu buttons show live pending counts (`🧾 فیش‌ها`, `💳 کیف پول‌ها`, `🎫 تیکت‌ها`, `🚨 ضدتقلب`) and a **📥 کارهای امروز** inbox (`a:inbox`) with pending receipts and inline ✅ approve (reusing the work-card alert resolution so other admins' cards retire) plus ❌ routing to the existing reject-reason flow.
+  - A shared pager (`صفحه X از Y`, ⬅️/بعدی plus a numeric jump row for up to 9 pages) is used across orders, wallet top-ups, buyers, buyer orders, test reviews, tickets, coupons, segments, fraud users, delivery histories, stock/test items and the inbox. Wallet top-up approve/reject now carry the page they came from and return to it.
+  - Order lists gain sort (newest / oldest / amount) and a recency window (all / 7 / 30 days) encoded in the callback, and richer rows (status badge + amount).
+  - The sales dashboard renders 7/30-day revenue as text sparklines (`▁▂▃▄▅▆▇█`), has a **🟢 زنده** auto-refresh toggle backed by a background task (`dashboard_watch_loop`) that stops when the admin navigates away, plus 📈 reports / 📤 CSV export buttons; the report picker adds ۷ روز اخیر، ۳۰ روز اخیر and ماه قبل.
+  - Block/unblock (`a:ublock:` → `a:ublockok:`) and role revoke (`a:arevoke:` → `a:arevokeok:`) now ask for confirmation first.
+  - Reversible actions (order reject, block toggle, role grant/revoke) can be undone from **↩️ بازگردانی** (`a:undo`) within 5 minutes, per admin.
+  - Pending receipts can be multi-selected (`a:batch`) and approved or rejected together with one reason (`a:batchdo:`).
 
 ### Fixed
 - **Discount/bonus codes keep the case the admin typed.** `create_coupon` (and the guided flow's code step) silently upper-cased the input, so `offMiXed10` was stored as `OFFMIXED10`; the code column and redemption lookups are already `COLLATE NOCASE`, so the upper-casing was only cosmetic and now only spaces are stripped. Randomly generated codes and the wheel/referral prefixes remain uppercase as before.
@@ -108,6 +116,7 @@
 - `tests/test_crypto_payments.py` also guards the package boundary: no vendored core directory may reappear, imports must resolve outside the repo, thresholds are read as whole USDT, and both the legacy atom setting and a seed pasted into an xpub field are rejected.
 - New suites cover plan capacity accounting and the user-facing leakage of panel identifiers.
 - `tests/test_admin_roles.py` covers the capability map (including a guard that every `a:` callback literal in `handlers/admin.py` resolves to a capability), role storage and owner immutability, the gate for all three roles, menu/gate agreement, and notification fan-out.
+- `tests/test_admin_inbox.py`, `tests/test_admin_paging.py`, `tests/test_admin_dashboard.py` and `tests/test_admin_undo_batch.py` cover the admin inbox + menu badges, the shared pager + order sort/range + page-preserving wallet actions, dashboard sparklines/report ranges/live-toggle loop, and confirm dialogs + undo + batch approve/reject.
 
 ## 2.2.1 — 2026-08-18
 

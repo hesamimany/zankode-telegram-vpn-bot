@@ -11,7 +11,7 @@ from .storage import (
     recover_incomplete_gift_redemptions, setting,
 )
 from .rtlbot import RTLBot
-from .services import operations_watch_loop, crypto_watch_loop
+from .services import operations_watch_loop, crypto_watch_loop, dashboard_watch_loop
 from .payments.cards import ensure_legacy_card
 from .payments.crypto import enabled_chains as crypto_enabled_chains
 from .payments.crypto import persistence_warning as crypto_persistence_warning
@@ -137,6 +137,11 @@ async def post_init(app: Application):
                 "crypto payments are enabled in the panel but no chain is ready "
                 "(missing xpub in .env); buyers will not be offered crypto"
             )
+    # Re-renders admins' opted-in live dashboards; no-ops when none are live.
+    if "dashboard_task" not in app.bot_data:
+        app.bot_data["dashboard_task"] = asyncio.create_task(
+            dashboard_watch_loop(app), name="dashboard-watch"
+        )
 
     try:
         # Only /start is visible in Telegram's command menu.
@@ -150,7 +155,7 @@ async def post_init(app: Application):
         log.warning("post_init telegram call failed; maintenance loop is still active")
 
 async def _stop_operations_task(app: Application):
-    for key in ("operations_task", "crypto_task"):
+    for key in ("operations_task", "crypto_task", "dashboard_task"):
         task = app.bot_data.get(key)
         if task and not task.done():
             task.cancel()

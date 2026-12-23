@@ -42,29 +42,187 @@ async def render_user_icon_settings(q):
         InlineKeyboardMarkup(rows)
     )
 
+
+def _inbox_receipt_rows(items, page):
+    """Rows + text for the pending-receipt section of the work inbox."""
+    rows = []
+    lines = []
+    for o in items:
+        name = str(o["full_name"] or "")[:20]
+        lines.append(
+            f"🧾 #{o['id']} • {esc(name)} • {money(o['final_amount'])}"
+        )
+        rows.append([
+            InlineKeyboardButton(
+                f"✅ تأیید #{o['id']}",
+                callback_data=f"a:inboxappr:{o['id']}:{page}",
+                style="success",
+            ),
+            InlineKeyboardButton("❌ رد", callback_data=f"a:reject:{o['id']}", style="danger"),
+            InlineKeyboardButton("👤", callback_data=f"a:user:{o['user_id']}"),
+        ])
+    return rows, lines
+
+
+async def render_inbox(q, page: int = 0):
+    """Today's-work inbox: pending receipts with inline approve."""
+    n = notification_counts()
+    ds = list_orders(AWAIT_ADMIN, page)
+    items = ds[:PAGE_SIZE]
+    if page and not items and page > 0:
+        page = max(0, page - 1)
+        ds = list_orders(AWAIT_ADMIN, page)
+        items = ds[:PAGE_SIZE]
+
+    header = (
+        "📥 <b>کارهای امروز</b>\n\n"
+        f"🧾 فیش در انتظار: <b>{n['pending_receipts']}</b>\n"
+        f"💳 شارژ کیف پول: <b>{n['wallet_topups']}</b>\n"
+        f"🛡 بررسی تست: <b>{n['test_reviews']}</b>\n"
+        f"🎫 تیکت باز: <b>{n['tickets']}</b>\n"
+        f"🚨 کاربران Flag: <b>{n['flagged']}</b>"
+    )
+
+    rows = []
+    body = header
+    if not items:
+        body += "\n\n✅ موردی در انتظار نیست."
+        rows.append([
+            InlineKeyboardButton("🧾 همه فیش‌ها", callback_data="a:pending:0"),
+            InlineKeyboardButton("💳 شارژها", callback_data="a:wtopups:0"),
+        ])
+    else:
+        total_pages = page_total_pages(count_orders(AWAIT_ADMIN), PAGE_SIZE)
+        body += "\n\n" + page_header(page, total_pages, "<b>🧾 فیش‌های در انتظار تأیید:</b>")
+        item_rows, lines = _inbox_receipt_rows(items, page)
+        body += "\n".join(lines)
+        rows.extend(item_rows)
+        rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:inbox:{p}"))
+        rows.append([
+            InlineKeyboardButton("🧾 همه فیش‌ها", callback_data="a:pending:0"),
+            InlineKeyboardButton("💳 شارژها", callback_data="a:wtopups:0"),
+            InlineKeyboardButton("🛡 تست‌ها", callback_data="a:testreviews:0"),
+        ])
+    rows.append([
+        InlineKeyboardButton("🧺 انتخاب گروهی", callback_data="a:batch"),
+        InlineKeyboardButton("↩️ بازگردانی", callback_data="a:undo"),
+    ])
+    rows.append([
+        InlineKeyboardButton("🔔 اعلان‌ها", callback_data="a:notifications"),
+        InlineKeyboardButton("🔙 پنل", callback_data="a:panel"),
+    ])
+    await edit(q, body, InlineKeyboardMarkup(rows))
+
+async def render_undo(q, admin_id: int):
+    """Recent reversible actions for this admin (undo window)."""
+    rows_data = admin_undo_recent(admin_id)
+    labels = {
+        "reject": "❌ رد سفارش",
+        "block": "⛔ تغییر مسدودی کاربر",
+        "role": "🛡 تغییر نقش مدیریتی",
+    }
+    rows = []
+    for r in rows_data:
+        kind = str(r["kind"])
+        entity = int(r["entity"])
+        label = labels.get(kind, kind)
+        rows.append([
+            InlineKeyboardButton(
+                f"↩️ بازگردانی: {label} #{entity}",
+                callback_data=f"a:undook:{r['id']}",
+            )
+        ])
+    rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
+    if not rows_data:
+        body = (
+            "↩️ <b>بازگردانی</b>\n\n"
+            "در ۵ دقیقهٔ اخیر عملیاتی برای بازگردانی ثبت نشده."
+        )
+    else:
+        body = (
+            "↩️ <b>بازگردانی</b>\n\n"
+            "آخرین عملیات‌های قابل بازگردانی شما (تا ۵ دقیقه):\n"
+            "روی مورد بزن تا به حالت قبل برگردد."
+        )
+    await edit(q, body, InlineKeyboardMarkup(rows))
+
+
+async def render_batch(q, admin_id: int, page: int = 0):
+    """Batch selection over pending receipts: toggle rows, then approve/reject."""
+    ds = list_orders(AWAIT_ADMIN, page)
+    items = ds[:PAGE_SIZE]
+    selected = set(batch_selection(admin_id))
+    if not items and page > 0:
+        page = max(0, page - 1)
+        ds = list_orders(AWAIT_ADMIN, page)
+        items = ds[:PAGE_SIZE]
+
+    if not items:
+        await edit(
+            q,
+            "🧺 <b>انتخاب گروهی فیش‌ها</b>\n\n✅ فیش در انتظاری وجود ندارد.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")]
+            ]),
+        )
+        return
+
+    rows = []
+    lines = ["🧺 <b>انتخاب گروهی فیش‌ها</b>\n"]
+    for o in items:
+        oid = int(o["id"])
+        mark = "✅" if oid in selected else "⬜"
+        name = str(o["full_name"] or "")[:20]
+        lines.append(f"{mark} #{oid} • {esc(name)} • {money(o['final_amount'])}")
+        rows.append([InlineKeyboardButton(
+            f"{mark} #{oid} • {esc(name)}",
+            callback_data=f"a:batchsel:{oid}",
+        )])
+
+    total_pages = page_total_pages(count_orders(AWAIT_ADMIN), PAGE_SIZE)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:batchpage:{p}"))
+
+    if selected:
+        rows.append([
+            InlineKeyboardButton(
+                f"✅ تأیید {len(selected)} مورد",
+                callback_data="a:batchdo:approve",
+                style="success",
+            ),
+            InlineKeyboardButton(
+                f"❌ رد {len(selected)} مورد",
+                callback_data="a:batchdo:reject",
+                style="danger",
+            ),
+        ])
+        rows.append([InlineKeyboardButton("🧹 پاک کردن انتخاب", callback_data="a:batchclear")])
+    rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
+    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
 async def render_wallet_topups(q, page: int):
     ds = pending_wallet_topups(page)
-    more = len(ds) > 10
     items = ds[:10]
     if not items:
         await edit(q, "💳 <b>شارژهای کیف پول</b>\n\nموردی در انتظار نیست.", InlineKeyboardMarkup([[InlineKeyboardButton("↩️ کیف پول‌ها", callback_data="a:wallets")]]))
         return
     rows = []
     for t in items:
-        rows.append([InlineKeyboardButton(
-            f"💳 #{t['id']} • {t['full_name']} • {money(t['amount'])}",
-            callback_data=f"a:wtopup:{t['id']}"
-        )])
-    nav = []
-    if page > 0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:wtopups:{page-1}"))
-    if more: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:wtopups:{page+1}"))
-    if nav: rows.append(nav)
+        rows.append([
+            InlineKeyboardButton(
+                f"💳 #{t['id']} • {t['full_name']} • {money(t['amount'])}",
+                callback_data=f"a:wtopup:{t['id']}"
+            ),
+            InlineKeyboardButton("✅", callback_data=f"a:wapprove:{t['id']}:{page}", style="success"),
+            InlineKeyboardButton("❌", callback_data=f"a:wreject:{t['id']}:{page}", style="danger"),
+        ])
+    total_pages = page_total_pages(count_pending_wallet_topups(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:wtopups:{p}"))
     rows.append([InlineKeyboardButton("↩️ کیف پول‌ها", callback_data="a:wallets")])
-    await edit(q, f"💳 <b>شارژهای منتظر تأیید</b> • صفحه {page+1}", InlineKeyboardMarkup(rows))
+    await edit(q, page_header(page, total_pages, "💳 <b>شارژهای منتظر تأیید</b>"), InlineKeyboardMarkup(rows))
 
 async def render_fraud_users(q, page: int):
     ds = fraud_candidates(page)
-    more = len(ds) > 10
     items = ds[:10]
     if not items:
         await edit(q, "🛡 <b>کاربران مشکوک</b>\n\nموردی با معیارهای فعلی پیدا نشد.", InlineKeyboardMarkup([[InlineKeyboardButton("↩️ ضدتقلب", callback_data="a:fraud")]]))
@@ -79,12 +237,10 @@ async def render_fraud_users(q, page: int):
         if int(r["refs"] or 0) >= 15: flags.append(f"دعوت:{r['refs']}")
         lines.append(f"\n👤 {esc(r['full_name'])} • <code>{r['user_id']}</code>\n⚠️ {esc('، '.join(flags) or 'بررسی دستی')}")
         rows.append([InlineKeyboardButton(f"👤 {r['full_name']}", callback_data=f"a:user:{r['user_id']}")])
-    nav=[]
-    if page>0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:fraudusers:{page-1}"))
-    if more: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:fraudusers:{page+1}"))
-    if nav: rows.append(nav)
+    total_pages = page_total_pages(count_fraud_candidates(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:fraudusers:{p}"))
     rows.append([InlineKeyboardButton("↩️ ضدتقلب", callback_data="a:fraud")])
-    await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+    await edit(q, page_header(page, total_pages) + "\n".join(lines), InlineKeyboardMarkup(rows))
 
 async def render_segments(q):
     kinds = [
@@ -105,15 +261,19 @@ async def render_segments(q):
 
 async def render_segment_users(q, kind: str, page: int):
     ds = segment_rows(kind, page)
-    more = len(ds)>10
     items=ds[:10]
     rows=[[InlineKeyboardButton(f"👤 {r['full_name']} • {r['user_id']}", callback_data=f"a:user:{r['user_id']}")] for r in items]
-    nav=[]
-    if page>0: nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:segmentlist:{kind}:{page-1}"))
-    if more: nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:segmentlist:{kind}:{page+1}"))
-    if nav: rows.append(nav)
+    total = len(segment_user_ids(kind))
+    total_pages = page_total_pages(total, 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:segmentlist:{kind}:{p}"))
     rows.append([InlineKeyboardButton("↩️ سگمنت‌ها", callback_data="a:segments")])
-    await edit(q, f"👥 <b>لیست سگمنت {esc(kind)}</b> • صفحه {page+1}\nتعداد کل: <b>{len(segment_user_ids(kind))}</b>", InlineKeyboardMarkup(rows))
+    count_line = f"📍 کل: <b>{total}</b>"
+    await edit(
+        q,
+        page_header(page, total_pages, f"👥 <b>لیست سگمنت {esc(kind)}</b>")
+        + count_line,
+        InlineKeyboardMarkup(rows),
+    )
 
 
 def _csv_safe(value):
@@ -516,9 +676,9 @@ def schedule_unfinished_broadcasts(app) -> int:
         )
         resumed += 1
     return resumed
-async def render_orders(q, status: Optional[str], page: int, title: str):
-    rows_data = list_orders(status, page)
-    has_next = len(rows_data) > PAGE_SIZE
+async def render_orders(q, status: Optional[str], page: int, title: str, *,
+                        sort: str = "newest", days: int = 0):
+    rows_data = list_orders(status, page, sort=sort, days=days)
     items = rows_data[:PAGE_SIZE]
     if not items:
         await edit(
@@ -526,19 +686,40 @@ async def render_orders(q, status: Optional[str], page: int, title: str):
             InlineKeyboardMarkup([[InlineKeyboardButton("↩️ بازگشت به سفارش‌ها", callback_data="a:orders")]])
         )
         return
-    rows = [[InlineKeyboardButton(
-        f"💎 #{o['id']} • {str(o['full_name'])[:18]} • {str(o['plan_title'])[:24]}",
-        callback_data=f"a:order:{o['id']}"
-    )] for o in items]
-    nav = []
+    rows = []
+    for o in items:
+        status_badge = STATUS.get(o["status"], "")
+        rows.append([InlineKeyboardButton(
+            f"{status_badge} #{o['id']} • {str(o['full_name'])[:18]} • {money(o['final_amount'])}\n"
+            f"{str(o['plan_title'])[:30]}",
+            callback_data=f"a:order:{o['id']}"
+        )])
     st = status or "all"
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:olist:{st}:{page-1}"))
-    if has_next:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:olist:{st}:{page+1}"))
-    if nav: rows.append(nav)
+    total_pages = page_total_pages(
+        count_orders(None if st == "all" else st, days=days), PAGE_SIZE
+    )
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:olist:{st}:{sort}:{days}:{p}"))
+    # sort + recency filter row (stateless: encoded in the callback)
+    sort_cb = {
+        "newest": "oldest", "oldest": "amount", "amount": "newest",
+    }.get(sort, "newest")
+    days_cb = {0: 7, 7: 30, 30: 0}.get(days, 0)
+    filter_labels = {
+        "newest": "🕘 جدیدترین", "oldest": "📆 قدیمی‌ترین", "amount": "💰 بیشترین",
+    }
+    day_labels = {0: "همه", 7: "۷ روز", 30: "۳۰ روز"}
+    rows.append([
+        InlineKeyboardButton(
+            f"مرتب‌سازی: {filter_labels.get(sort, sort)}",
+            callback_data=f"a:olist:{st}:{sort_cb}:{days}:0",
+        ),
+        InlineKeyboardButton(
+            f"بازه: {day_labels.get(days, days)}",
+            callback_data=f"a:olist:{st}:{sort}:{days_cb}:0",
+        ),
+    ])
     rows.append([InlineKeyboardButton("↩️ بازگشت به سفارش‌ها", callback_data="a:orders")])
-    await edit(q, f"<b>{esc(title)}</b>\nصفحه {page+1}", InlineKeyboardMarkup(rows))
+    await edit(q, page_header(page, total_pages, f"<b>{esc(title)}</b>"), InlineKeyboardMarkup(rows))
 
 async def render_order_admin(q, context, oid: int):
     o = get_order(oid)
@@ -840,7 +1021,6 @@ async def render_stock_items(q, pid: int, page: int):
         await answer(q, "پلن پیدا نشد.", True)
         return
     rows_data = inventory_available_rows(pid, page)
-    more = len(rows_data) > 10
     items = rows_data[:10]
     if not items:
         await edit(
@@ -860,18 +1040,13 @@ async def render_stock_items(q, pid: int, page: int):
         )]
         for r in items
     ]
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:stocklist:{pid}:{page-1}"))
-    if more:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:stocklist:{pid}:{page+1}"))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(stock_count(pid), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:stocklist:{pid}:{p}"))
     rows.append([InlineKeyboardButton("↩️ موجودی پلن", callback_data=f"a:stockp:{pid}")])
     await edit(
         q,
-        f"👁 <b>کانفیگ‌های آزاد {esc(p['display_title'] or p['title'])}</b>\n"
-        f"صفحه {page+1} • موجودی کل: <b>{stock_count(pid)}</b>\n\n"
+        page_header(page, total_pages, f"👁 <b>کانفیگ‌های آزاد {esc(p['display_title'] or p['title'])}</b>")
+        + f"موجودی کل: <b>{stock_count(pid)}</b>\n\n"
         "برای دیدن کامل یا حذف، روی کانفیگ بزن:",
         InlineKeyboardMarkup(rows)
     )
@@ -900,7 +1075,6 @@ async def render_stock_item(q, pid: int, iid: int, page: int):
 
 async def render_test_items(q, page: int):
     rows_data = test_inventory_rows(page)
-    more = len(rows_data) > 10
     items = rows_data[:10]
     if not items:
         await edit(
@@ -920,18 +1094,13 @@ async def render_test_items(q, page: int):
         )]
         for r in items
     ]
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:testlist:{page-1}"))
-    if more:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:testlist:{page+1}"))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(test_stock_count(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:testlist:{p}"))
     rows.append([InlineKeyboardButton("↩️ مدیریت تست", callback_data="a:teststock")])
     await edit(
         q,
-        f"🧪 <b>کانفیگ‌های تست آزاد</b>\n"
-        f"صفحه {page+1} • موجودی: <b>{test_stock_count()}</b>\n\n"
+        page_header(page, total_pages, "🧪 <b>کانفیگ‌های تست آزاد</b>")
+        + f"موجودی: <b>{test_stock_count()}</b>\n\n"
         "برای دیدن کامل یا حذف، روی مورد بزن:",
         InlineKeyboardMarkup(rows)
     )
@@ -959,7 +1128,6 @@ async def render_test_item(q, iid: int, page: int):
 
 async def render_delivery_history(q, page: int):
     ds = delivery_history_rows(page)
-    more = len(ds) > 10
     items = ds[:10]
 
     if not items:
@@ -985,18 +1153,9 @@ async def render_delivery_history(q, page: int):
         ])
 
     nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton(
-            "⬅️ قبلی",
-            callback_data=f"a:deliveryorders:{page-1}"
-        ))
-    if more:
-        nav.append(InlineKeyboardButton(
-            "بعدی ➡️",
-            callback_data=f"a:deliveryorders:{page+1}"
-        ))
-    if nav:
-        rows.append(nav)
+    nav = []
+    total_pages = page_total_pages(count_delivery_history(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:deliveryorders:{p}"))
 
     rows.append([
         InlineKeyboardButton("↩️ تاریخچه تحویل", callback_data="a:deliverylog")
@@ -1004,9 +1163,8 @@ async def render_delivery_history(q, page: int):
 
     await edit(
         q,
-        f"💎 <b>سرویس‌های فروخته‌شده</b>\n"
-        f"صفحه {page+1}\n\n"
-        "هر ردیف: شماره سفارش • کاربر • پیش‌نمایش کانفیگ\n"
+        page_header(page, total_pages, "💎 <b>سرویس‌های فروخته‌شده</b>")
+        + "\nهر ردیف: شماره سفارش • کاربر • پیش‌نمایش کانفیگ\n"
         "برای دیدن اطلاعات کامل روی مورد بزن:",
         InlineKeyboardMarkup(rows)
     )
@@ -1062,7 +1220,6 @@ async def render_delivery_history_item(q, oid: int, page: int):
 
 async def render_test_delivery_history(q, page: int):
     ds = test_delivery_history_rows(page)
-    more = len(ds) > 10
     items = ds[:10]
 
     if not items:
@@ -1087,19 +1244,8 @@ async def render_test_delivery_history(q, page: int):
             )
         ])
 
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton(
-            "⬅️ قبلی",
-            callback_data=f"a:testdeliveries:{page-1}"
-        ))
-    if more:
-        nav.append(InlineKeyboardButton(
-            "بعدی ➡️",
-            callback_data=f"a:testdeliveries:{page+1}"
-        ))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(count_test_delivery_history(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:testdeliveries:{p}"))
 
     rows.append([
         InlineKeyboardButton("↩️ تاریخچه تحویل", callback_data="a:deliverylog")
@@ -1107,9 +1253,8 @@ async def render_test_delivery_history(q, page: int):
 
     await edit(
         q,
-        f"🧪 <b>تست‌های تحویل‌شده</b>\n"
-        f"صفحه {page+1}\n\n"
-        "برای دیدن کاربر و کانفیگ کامل روی مورد بزن:",
+        page_header(page, total_pages, "🧪 <b>تست‌های تحویل‌شده</b>")
+        + "\nبرای دیدن کاربر و کانفیگ کامل روی مورد بزن:",
         InlineKeyboardMarkup(rows)
     )
 
@@ -1145,7 +1290,6 @@ async def render_test_delivery_history_item(q, uid: int, page: int):
 
 async def render_buyers(q, page: int):
     ds = buyer_rows(page)
-    more = len(ds) > 10
     items = ds[:10]
     if not items:
         await edit(
@@ -1164,17 +1308,12 @@ async def render_buyers(q, page: int):
         )]
         for r in items
     ]
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:buyers:{page-1}"))
-    if more:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:buyers:{page+1}"))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(count_buyers(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:buyers:{p}"))
     rows.append([InlineKeyboardButton("↩️ سفارش‌ها", callback_data="a:orders")])
     await edit(
         q,
-        f"👥 <b>خریداران</b>\nصفحه {page+1}\n\n"
+        page_header(page, total_pages, "👥 <b>خریداران</b>") + "\n"
         "فقط کاربرانی که حداقل یک سفارش تکمیل‌شده دارند:",
         InlineKeyboardMarkup(rows)
     )
@@ -1186,7 +1325,6 @@ async def render_buyer_orders(q, uid: int, page: int):
         return
 
     ds = buyer_orders(uid, page)
-    more = len(ds) > 10
     items = ds[:10]
 
     with db() as c:
@@ -1204,23 +1342,19 @@ async def render_buyer_orders(q, uid: int, page: int):
         for o in items
     ]
     nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:buyerorders:{uid}:{page-1}"))
-    if more:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:buyerorders:{uid}:{page+1}"))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(count_buyer_orders(uid), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:buyerorders:{uid}:{p}"))
     rows.append([InlineKeyboardButton("👤 پروفایل کاربر", callback_data=f"a:user:{uid}")])
     rows.append([InlineKeyboardButton("↩️ خریداران", callback_data="a:buyers:0")])
 
     await edit(
         q,
-        f"👤 <b>{esc(u['full_name'])}</b>\n"
-        f"🆔 <code>{uid}</code>\n"
+        page_header(page, total_pages, f"👤 <b>{esc(u['full_name'])}</b>")
+        + f"🆔 <code>{uid}</code>\n"
         f"🔗 {esc(username_text(u['username']))}\n"
         f"✅ خرید موفق: <b>{stats['n']}</b>\n"
         f"💰 مجموع خرید: <b>{money(stats['spent'])}</b>\n\n"
-        f"سفارش‌های تکمیل‌شده • صفحه {page+1}:",
+        "سفارش‌های تکمیل‌شده:",
         InlineKeyboardMarkup(rows)
     )
 
@@ -1229,7 +1363,6 @@ async def render_coupons(q, page: int = 0):
     per_page = 10
     page = max(0, int(page or 0))
     cps = coupons_overview(limit=per_page + 1, offset=page * per_page)
-    has_next = len(cps) > per_page
     cps = cps[:per_page]
 
     rows = []
@@ -1249,13 +1382,8 @@ async def render_coupons(q, page: int = 0):
         InlineKeyboardButton("➕ ساخت کد", callback_data="a:cadd"),
         InlineKeyboardButton("⚡ ساخت گروهی", callback_data="a:cbadd"),
     ]
-    pager = []
-    if page > 0:
-        pager.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"a:coupons:{page - 1}"))
-    if has_next:
-        pager.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"a:coupons:{page + 1}"))
-    if pager:
-        rows.append(pager)
+    total_pages = page_total_pages(count_coupons(), per_page)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:coupons:{p}"))
     rows.append(nav)
     rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
 
@@ -1268,7 +1396,8 @@ async def render_coupons(q, page: int = 0):
 
     await edit(
         q,
-        f"🎟 <b>کدهای تخفیف و هدیه</b>\n\n{summary}\nصفحه {page + 1}",
+        page_header(page, total_pages, "🎟 <b>کدهای تخفیف و هدیه</b>")
+        + f"\n{summary}",
         InlineKeyboardMarkup(rows),
     )
 
@@ -1590,7 +1719,6 @@ async def render_role_picker(q, uid: int):
 
 async def render_test_reviews(q, page: int):
     ds = pending_test_reviews(page)
-    more = len(ds) > 10
     items = ds[:10]
 
     if not items:
@@ -1617,20 +1745,14 @@ async def render_test_reviews(q, page: int):
             InlineKeyboardButton("❌ رد", callback_data=f"a:testreject:{r['user_id']}", style="danger"),
         ])
 
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"a:testreviews:{page-1}"))
-    if more:
-        nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"a:testreviews:{page+1}"))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(pending_test_review_count(), 10)
+    rows.extend(page_nav_buttons(page, total_pages, lambda p: f"a:testreviews:{p}"))
 
     rows.append([InlineKeyboardButton("↩️ مدیریت تست", callback_data="a:teststock")])
     await edit(
         q,
-        f"🛡 <b>درخواست‌های تست نیازمند بررسی</b>\n"
-        f"صفحه {page+1}\n\n"
-        "این کاربران تا تأیید شما هیچ کانفیگ تستی دریافت نمی‌کنند:",
+        page_header(page, total_pages, "🛡 <b>درخواست‌های تست نیازمند بررسی</b>")
+        + "\nاین کاربران تا تأیید شما هیچ کانفیگ تستی دریافت نمی‌کنند:",
         InlineKeyboardMarkup(rows)
     )
 
@@ -1639,7 +1761,6 @@ async def render_tickets(q, page: int, status: str = "open", category: Optional[
     status = status if status in ("open", "closed") else "open"
     category = category if category in TICKET_CATEGORIES else None
     ds = list_tickets(page, status=status, category=category)
-    more = len(ds) > PAGE_SIZE
     ds = ds[:PAGE_SIZE]
 
     rows = [
@@ -1665,17 +1786,11 @@ async def render_tickets(q, page: int, status: str = "open", category: Optional[
         rows.append(chips[:3])
         rows.append(chips[3:])
 
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton(
-            "⬅️ قبلی", callback_data=f"a:tcat:{status}:{category or 'all'}:{page-1}"
-        ))
-    if more:
-        nav.append(InlineKeyboardButton(
-            "بعدی ➡️", callback_data=f"a:tcat:{status}:{category or 'all'}:{page+1}"
-        ))
-    if nav:
-        rows.append(nav)
+    total_pages = page_total_pages(count_tickets(status, category), PAGE_SIZE)
+    rows.extend(page_nav_buttons(
+        page, total_pages,
+        lambda p: f"a:tcat:{status}:{category or 'all'}:{p}",
+    ))
     rows.append([InlineKeyboardButton("🔙 پنل", callback_data="a:panel")])
 
     title = "تیکت‌های باز" if status == "open" else "تیکت‌های بسته‌شده"
@@ -1683,7 +1798,8 @@ async def render_tickets(q, page: int, status: str = "open", category: Optional[
         title += f" • {TICKET_CATEGORIES[category]}"
     await edit(
         q,
-        f"🎫 <b>{title}</b>\nصفحه {page+1}\n{ticket_stats_line()}",
+        page_header(page, total_pages, f"🎫 <b>{title}</b>")
+        + ticket_stats_line(),
         InlineKeyboardMarkup(rows),
     )
 

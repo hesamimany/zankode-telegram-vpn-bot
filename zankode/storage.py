@@ -391,6 +391,19 @@ def init_db():
             payload TEXT,
             created_ts INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS admin_undo(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            admin_id INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            entity INTEGER NOT NULL,
+            payload TEXT,
+            created_ts INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_batch(
+            admin_id INTEGER PRIMARY KEY,
+            order_ids TEXT NOT NULL,
+            updated_ts INTEGER NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS audit(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             actor_id INTEGER,
@@ -1876,6 +1889,30 @@ def dashboard_metrics() -> dict[str, Any]:
         "conversion": conversion, "top": f"{top['plan_title']} ({top['n']})" if top else "—",
     }
 
+def daily_revenue(days: int = 30) -> list[int]:
+    """Revenue per day for the trailing ``days`` days (oldest -> newest).
+
+    A missing day is 0, so the sparkline keeps a steady x-axis instead of
+    collapsing quiet days.
+    """
+    days = max(1, min(int(days or 30), 366))
+    n = iran_now()
+    start = n.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+    start_s = db_dt(start)
+    buckets = {}
+    with db() as c:
+        for row in c.execute(
+            "SELECT substr(completed_at,1,10) d, COALESCE(SUM(final_amount),0) s "
+            "FROM orders WHERE status=? AND completed_at>=? GROUP BY d",
+            (COMPLETED, start_s),
+        ):
+            buckets[str(row["d"])] = int(row["s"] or 0)
+    out = []
+    for i in range(days):
+        key = (start + timedelta(days=i)).strftime("%Y-%m-%d")
+        out.append(buckets.get(key, 0))
+    return out
+
 def global_search(term: str) -> dict[str, list[Any]]:
     term = term.strip()
     out: dict[str, list[Any]] = {"users": [], "orders": [], "coupons": [], "configs": []}
@@ -1922,6 +1959,89 @@ def get_action(uid: int):
         clear_action(uid)
         return None
     return r
+
+
+# ======================== Admin undo ========================
+
+UNDO_TTL_SECONDS = 300
+
+
+def admin_undo_push(admin_id: int, kind: str, entity: int, payload: str = ""):
+    """Remember one reversible admin action for a short window."""
+    with db() as c:
+        c.execute(
+            "INSERT INTO admin_undo(admin_id,kind,entity,payload,created_ts) VALUES(?,?,?,?,?)",
+            (int(admin_id), str(kind), int(entity), str(payload or ""), ts()),
+        )
+
+
+def admin_undo_recent(admin_id: int, max_age_seconds: int = UNDO_TTL_SECONDS):
+    cutoff = ts() - max_age_seconds
+    with db() as c:
+        return c.execute(
+            "SELECT * FROM admin_undo WHERE admin_id=? AND created_ts>=? "
+            "ORDER BY id DESC LIMIT 10",
+            (int(admin_id), cutoff),
+        ).fetchall()
+
+
+def admin_undo_pop(entry_id: int, admin_id: int):
+    """Claim one undo row for this admin, or None when it is not theirs."""
+    with db() as c:
+        r = c.execute(
+            "SELECT * FROM admin_undo WHERE id=? AND admin_id=?",
+            (int(entry_id), int(admin_id)),
+        ).fetchone()
+        if not r:
+            return None
+        c.execute("DELETE FROM admin_undo WHERE id=?", (int(entry_id),))
+        return r
+
+
+# ======================== Admin batch ========================
+
+
+def batch_selection(admin_id: int) -> list[int]:
+    with db() as c:
+        r = c.execute(
+            "SELECT order_ids FROM admin_batch WHERE admin_id=?", (int(admin_id),)
+        ).fetchone()
+    if not r:
+        return []
+    out: list[int] = []
+    for part in str(r["order_ids"] or "").split(","):
+        try:
+            out.append(int(part))
+        except ValueError:
+            continue
+    return out
+
+
+def batch_toggle(admin_id: int, oid: int) -> bool:
+    """Toggle one order in this admin's batch selection. Returns selected state."""
+    sel = batch_selection(admin_id)
+    if oid in sel:
+        sel.remove(oid)
+        selected = False
+    else:
+        sel.append(oid)
+        selected = True
+    with db() as c:
+        c.execute(
+            "INSERT INTO admin_batch(admin_id,order_ids,updated_ts) VALUES(?,?,?) "
+            "ON CONFLICT(admin_id) DO UPDATE SET order_ids=excluded.order_ids,updated_ts=excluded.updated_ts",
+            (int(admin_id), ",".join(str(x) for x in sel), ts()),
+        )
+    return selected
+
+
+def batch_clear(admin_id: int):
+    with db() as c:
+        c.execute("DELETE FROM admin_batch WHERE admin_id=?", (int(admin_id),))
+
+
+def batch_count(admin_id: int) -> int:
+    return len(batch_selection(admin_id))
 
 def _row_get(row, key: str, default=None):
     """Read a column from a dict, Row or raw sqlite3.Row without raising."""
@@ -3231,6 +3351,16 @@ def user_orders(uid: int):
             "SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)
         ).fetchall()
 
+def undo_reject_order(oid: int) -> bool:
+    """Put a rejected order back into the admin queue (undo of a rejection)."""
+    with db() as c:
+        cur = c.execute(
+            "UPDATE orders SET status=?, updated_at=?, rejection_reason=NULL "
+            "WHERE id=? AND status=?",
+            (AWAIT_ADMIN, now(), int(oid), REJECTED),
+        )
+        return cur.rowcount == 1
+
 # ======================== Payment method, payer card, crypto ========================
 # Card-to-card needs one extra fact the old flow never captured: the *payer's*
 # own card, so an admin can match the incoming transfer instead of guessing
@@ -3430,20 +3560,111 @@ def customer_level(successful: int) -> str:
         return "🟢 مشتری"
     return "🌱 تازه‌وارد"
 
-def list_orders(status: Optional[str], page: int):
+def list_orders(
+    status: Optional[str],
+    page: int,
+    *,
+    sort: str = "newest",
+    days: int = 0,
+):
     off = max(0, page) * PAGE_SIZE
+    order = {
+        "newest": "o.id DESC",
+        "oldest": "o.id ASC",
+        "amount": "o.final_amount DESC, o.id DESC",
+    }.get(sort, "o.id DESC")
+    where, params = "", []
+    if status is not None:
+        where += "WHERE o.status=? "
+        params.append(status)
+    if days and days > 0:
+        d = db_dt(iran_now() - timedelta(days=days))
+        if where:
+            where += "AND o.purchased_at>=? "
+        else:
+            where += "WHERE o.purchased_at>=? "
+        params.append(d)
     with db() as c:
-        if status is None:
-            return c.execute("""
-                SELECT o.*,u.full_name,u.username FROM orders o
-                JOIN users u ON u.user_id=o.user_id
-                ORDER BY o.id DESC LIMIT ? OFFSET ?
-            """, (PAGE_SIZE + 1, off)).fetchall()
-        return c.execute("""
+        return c.execute(f"""
             SELECT o.*,u.full_name,u.username FROM orders o
             JOIN users u ON u.user_id=o.user_id
-            WHERE o.status=? ORDER BY o.id DESC LIMIT ? OFFSET ?
-        """, (status, PAGE_SIZE + 1, off)).fetchall()
+            {where}ORDER BY {order} LIMIT ? OFFSET ?
+        """, (*params, PAGE_SIZE + 1, off)).fetchall()
+
+def count_orders(status: Optional[str] = None, *, days: int = 0) -> int:
+    """Total rows for :func:`list_orders` (for page X of Y)."""
+    where, params = "", []
+    if status is not None:
+        where = "WHERE status=? "
+        params.append(status)
+    if days and days > 0:
+        d = db_dt(iran_now() - timedelta(days=days))
+        if where:
+            where += "AND purchased_at>=? "
+        else:
+            where += "WHERE purchased_at>=? "
+        params.append(d)
+    with db() as c:
+        return int(c.execute(
+            f"SELECT COUNT(*) FROM orders {where}", params
+        ).fetchone()[0])
+
+def count_pending_wallet_topups() -> int:
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM wallet_topups WHERE status='awaiting_admin'"
+        ).fetchone()[0])
+
+def count_buyers() -> int:
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM orders WHERE status=? GROUP BY user_id)",
+            (COMPLETED,),
+        ).fetchone()[0])
+
+def count_coupons() -> int:
+    with db() as c:
+        return int(c.execute("SELECT COUNT(*) FROM coupons").fetchone()[0])
+
+def count_tickets(status: str = "open", category: Optional[str] = None) -> int:
+    status = status if status in ("open", "closed") else "open"
+    where = ["status=?"]
+    params: list[Any] = [status]
+    if category and category in TICKET_CATEGORIES:
+        where.append("category=?")
+        params.append(category)
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM tickets WHERE " + " AND ".join(where), params
+        ).fetchone()[0])
+
+def count_fraud_candidates() -> int:
+    cutoff = db_dt(iran_now() - timedelta(days=7))
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM users u WHERE u.test_review_required=1 "
+            "OR EXISTS(SELECT 1 FROM test_reviews tr WHERE tr.user_id=u.user_id AND tr.status='pending') "
+            "OR (SELECT COUNT(*) FROM orders o WHERE o.user_id=u.user_id AND o.status=? AND o.updated_at>=?)>=3 "
+            "OR (SELECT COUNT(*) FROM referrals r WHERE r.referrer_user_id=u.user_id)>=15",
+            (CANCELLED, cutoff),
+        ).fetchone()[0])
+
+def count_buyer_orders(uid: int) -> int:
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM orders WHERE user_id=? AND status=?", (uid, COMPLETED)
+        ).fetchone()[0])
+
+def count_delivery_history() -> int:
+    with db() as c:
+        return int(c.execute(
+            "SELECT COUNT(*) FROM orders WHERE id=COALESCE(service_root_order_id,id) "
+            "AND delivered_config IS NOT NULL AND delivered_config<>''"
+        ).fetchone()[0])
+
+def count_test_delivery_history() -> int:
+    with db() as c:
+        return int(c.execute("SELECT COUNT(*) FROM test_claims").fetchone()[0])
 
 def register_referral(referred_uid: int, referrer_uid: int) -> bool:
     """Record who invited a user. Only the join counts.
@@ -3990,6 +4211,15 @@ def today_report_text() -> str:
     n = iran_now()
     start = n.replace(hour=0, minute=0, second=0, microsecond=0)
     return sales_report(start, start + timedelta(days=1), f"گزارش فروش امروز • {jalali_date(start)}")
+
+def rolling_report_text(days: int) -> str:
+    """Sales report over the trailing ``days`` days (incl. today)."""
+    days = max(1, min(int(days or 7), 366))
+    n = iran_now()
+    end = n.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    start = end - timedelta(days=days)
+    title = f"گزارش فروش {days} روز اخیر • {jalali_date(start)} تا {jalali_date(end - timedelta(days=1))}"
+    return sales_report(start, end, title)
 
 def month_report_text(current: bool = True) -> tuple[str, str]:
     n = iran_now()

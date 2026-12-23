@@ -551,6 +551,38 @@ async def crypto_watch_loop(app: Application):
         await asyncio.sleep(CRYPTO_WATCH_SECONDS)
 
 
+async def dashboard_watch_loop(app: Application):
+    """Re-render every admin's opted-in live dashboard on a timer.
+
+    An entry whose message can no longer be edited (deleted, blocked, or the
+    admin navigated away) is dropped silently — a dashboard refresh must never
+    surface an error to the admin.
+    """
+    while True:
+        try:
+            store = app.bot_data.get(LIVE_DASHBOARDS_KEY) or {}
+            for uid, ref in list(store.items()):
+                try:
+                    await app.bot.edit_message_text(
+                        chat_id=int(ref["chat_id"]),
+                        message_id=int(ref["message_id"]),
+                        text=premium_html(admin_stats_text()),
+                        parse_mode="HTML",
+                        reply_markup=admin_stats_kb(int(uid), live=True),
+                    )
+                except BadRequest as exc:
+                    if "Message is not modified" in str(exc):
+                        continue
+                    store.pop(uid, None)
+                except TelegramError:
+                    store.pop(uid, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("dashboard_watch_loop error")
+        await asyncio.sleep(DASHBOARD_REFRESH_SECONDS)
+
+
 async def answer(q, text: str = "", alert: bool = False):
     try:
         await q.answer(text=text, show_alert=alert)

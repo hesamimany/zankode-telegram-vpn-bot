@@ -215,6 +215,122 @@ def account_kb() -> InlineKeyboardMarkup:
         ],
     ])
 
+def _count_badge(label: str, count: int) -> str:
+    """Append a live count to a menu button label when it is non-zero."""
+    return f"{label} ({count})" if count else label
+
+
+def page_nav_buttons(
+    page: int,
+    total_pages: int,
+    make_cb,
+) -> list:
+    """Nav keyboard rows for a paged list: ⬅️ قبلی / بعدی ➡️ plus a jump row.
+
+    ``make_cb(page_index)`` returns the callback data for a 0-based page.
+    The "صفحه X از Y" line belongs in the message body (:func:`page_header`),
+    not on a button — Telegram buttons must carry a callback.
+    """
+    if total_pages <= 0:
+        total_pages = 1
+    page = max(0, min(page, total_pages - 1))
+    row = []
+    if page > 0:
+        row.append(InlineKeyboardButton("⬅️ قبلی", callback_data=make_cb(page - 1)))
+    if page < total_pages - 1:
+        row.append(InlineKeyboardButton("بعدی ➡️", callback_data=make_cb(page + 1)))
+    out = [row] if row else []
+    if 2 <= total_pages <= 9:
+        out.append([
+            InlineKeyboardButton(str(i + 1), callback_data=make_cb(i))
+            for i in range(total_pages)
+        ])
+    return out
+
+
+def page_header(page: int, total_pages: int, prefix: str = "") -> str:
+    """A 'صفحه X از Y' line for the message body (RTL-safe within Persian)."""
+    line = f"📄 صفحه {page + 1} از {total_pages}"
+    return f"{prefix} \u2022 {line}\n" if prefix else f"{line}\n"
+
+
+def page_total_pages(count: int, per_page: int) -> int:
+    """Number of pages for a row count at a fixed page size."""
+    if per_page <= 0:
+        return 1
+    return max(1, (count + per_page - 1) // per_page)
+
+
+def sparkline(values: list[int]) -> str:
+    """Unicode block sparkline for a list of non-negative integers.
+
+    Pure text so it renders inside a Telegram message. Empty input -> "".
+    All-zero input -> flat low blocks so the chart is still visible.
+    """
+    vals = [max(0, int(v)) for v in values if v is not None]
+    if not vals:
+        return ""
+    blocks = "▁▂▃▄▅▆▇█"
+    hi = max(vals)
+    if hi <= 0:
+        return blocks[0] * len(vals)
+    out = []
+    for v in vals:
+        idx = int(round(v / hi * (len(blocks) - 1)))
+        out.append(blocks[max(0, min(idx, len(blocks) - 1))])
+    return "".join(out)
+
+
+def admin_stats_text() -> str:
+    """The dashboard body: live sales metrics + revenue sparklines."""
+    s = dashboard_metrics()
+    xs = xui_dashboard_metrics()
+    spark7 = sparkline(daily_revenue(7))
+    spark30 = sparkline(daily_revenue(30))
+    return (
+        "📊 <b>داشبورد حرفه‌ای فروش</b>\n\n"
+        f"👥 کل کاربران: <b>{s['users']}</b>\n"
+        f"🛒 کل سفارش‌ها: <b>{s['orders']}</b>\n"
+        f"✅ خرید تکمیل‌شده: <b>{s['completed']}</b>\n"
+        f"🎯 نرخ تبدیل سفارش به خرید: <b>{s['conversion']:.1f}%</b>\n"
+        f"{divider()}\n"
+        f"💰 فروش کل: <b>{money(s['revenue'])}</b>\n"
+        f"📅 فروش ۷ روز: <b>{money(s['rev7'])}</b>\n"
+        f"‭{spark7}‮\n"
+        f"🗓 فروش ۳۰ روز: <b>{money(s['rev30'])}</b>\n"
+        f"‭{spark30}‮\n"
+        f"🏆 پرفروش‌ترین: <b>{esc(s['top'])}</b>\n"
+        f"{divider()}\n"
+        f"💎 سرویس فعال: <b>{s['active']}</b>\n"
+        f"🔄 تمدید موفق: <b>{s['renewals']}</b>\n"
+        f"👤 خریدار یکتا: <b>{s['buyers']}</b>\n"
+        f"❤️ مشتری برگشتی: <b>{s['repeat']}</b>\n"
+        f"💳 مانده کیف پول کاربران: <b>{money(s['wallet_total'])}</b>\n"
+        f"{divider()}\n"
+        f"🔌 سرویس‌های ثبت‌شده 3X-UI: <b>{xs['total']}</b>\n"
+        f"🟢 فعال در آخرین Sync: <b>{xs['active']}</b>\n"
+        f"⚠️ دارای خطای Sync: <b>{xs['errors']}</b>\n"
+        f"📡 مصرف ثبت‌شده: <b>{human_bytes(xs['used_bytes'])}</b>"
+    )
+
+
+def admin_stats_kb(uid: Optional[int] = None, live: bool = False) -> InlineKeyboardMarkup:
+    toggle_label = "⏹ توقف زنده" if live else "🟢 زنده"
+    rows = [
+        [
+            InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:stats"),
+            InlineKeyboardButton(toggle_label, callback_data="a:statslive"),
+        ],
+        [
+            InlineKeyboardButton("📈 گزارش‌ها", callback_data="a:reports"),
+            InlineKeyboardButton("📤 خروجی CSV", callback_data="a:export:orders"),
+        ],
+        [InlineKeyboardButton("👑 سگمنت مشتری‌ها", callback_data="a:segments")],
+        [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
+    ]
+    return InlineKeyboardMarkup(_visible_rows(uid, rows))
+
+
 def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
     """
     Main admin page: frequent operations only.
@@ -222,11 +338,14 @@ def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
     Buttons the caller's role cannot use are dropped, so the menu never offers a
     button the gate would deny. ``uid=None`` renders the full menu (owner view).
     """
-    ticket_unread = ticket_unread_admin_total()
-    ticket_label = f"🎫 تیکت‌ها ({ticket_unread})" if ticket_unread else "🎫 تیکت‌ها"
+    n = notification_counts()
+    inbox_total = (
+        n["pending_receipts"] + n["wallet_topups"]
+        + n["test_reviews"] + n["tickets"]
+    )
     rows = [
         [
-            InlineKeyboardButton("🧾 فیش‌ها", callback_data="a:pending:0"),
+            InlineKeyboardButton(_count_badge("🧾 فیش‌ها", n["pending_receipts"]), callback_data="a:pending:0"),
             InlineKeyboardButton("🛒 سفارش‌ها", callback_data="a:orders"),
         ],
         [
@@ -235,14 +354,18 @@ def admin_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton("👥 کاربران", callback_data="a:users"),
-            InlineKeyboardButton("💳 کیف پول‌ها", callback_data="a:wallets"),
+            InlineKeyboardButton(_count_badge("💳 کیف پول‌ها", n["wallet_topups"]), callback_data="a:wallets"),
         ],
         [
             InlineKeyboardButton("🏦 پرداخت‌ها", callback_data="a:pay"),
         ],
         [
             InlineKeyboardButton("🔔 اعلان‌ها", callback_data="a:notifications"),
-            InlineKeyboardButton(ticket_label, callback_data="a:tickets:0"),
+            InlineKeyboardButton(_count_badge("🎫 تیکت‌ها", n["tickets"]), callback_data="a:tickets:0"),
+        ],
+        [
+            InlineKeyboardButton(_count_badge("📥 کارهای امروز", inbox_total), callback_data="a:inbox"),
+            InlineKeyboardButton(_count_badge("🚨 ضدتقلب", n["flagged"]), callback_data="a:fraud"),
         ],
         [
             InlineKeyboardButton("🔍 جستجوی سراسری", callback_data="a:globalsearch"),
@@ -285,6 +408,10 @@ def admin_more_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton("🛡 مدیران", callback_data="a:admins"),
             InlineKeyboardButton("🎡 گردونه شانس", callback_data="a:wheel"),
+        ],
+        [
+            InlineKeyboardButton("🧺 انتخاب گروهی", callback_data="a:batch"),
+            InlineKeyboardButton("↩️ بازگردانی", callback_data="a:undo"),
         ],
         [
             InlineKeyboardButton("🔙 پنل اصلی", callback_data="a:panel"),
