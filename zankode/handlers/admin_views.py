@@ -1234,10 +1234,11 @@ async def render_coupons(q, page: int = 0):
 
     rows = []
     for cp in cps:
-        limits = coupon_limits(cp)
         remaining = coupon_remaining(cp)
         dead = coupon_expired(cp) or not int(cp["is_active"]) or remaining == 0
         mark = "⛔" if dead else "✅"
+        if coupon_scope(cp)[0] != COUPON_SCOPE_ALL:
+            mark += "🧩"
         left = "∞" if remaining is None else str(remaining)
         rows.append([InlineKeyboardButton(
             f"{mark} {cp['code']} • {coupon_value_label(cp)} • مانده {left}",
@@ -1270,6 +1271,74 @@ async def render_coupons(q, page: int = 0):
         f"🎟 <b>کدهای تخفیف و هدیه</b>\n\n{summary}\nصفحه {page + 1}",
         InlineKeyboardMarkup(rows),
     )
+
+
+async def render_coupon_scope_menu(q, kind: str):
+    """Pick where a discount code is valid: all products, or one target."""
+    await edit(
+        q,
+        "🎟 <b>محدوده اعمال کد</b>\n\n"
+        "کد روی کدام محصول‌ها اعمال شود؟",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "🌐 عمومی (همه محصولات)", callback_data=f"a:cscope:{kind}:all:0"
+            )],
+            [InlineKeyboardButton(
+                "🧩 محصول خاص", callback_data=f"a:cscopeprod:{kind}"
+            )],
+            [InlineKeyboardButton(
+                "🗂 دسته‌بندی خاص", callback_data=f"a:cscopecat:{kind}"
+            )],
+            [InlineKeyboardButton(
+                "⚙️ پلن خاص", callback_data=f"a:cscopeplan:{kind}"
+            )],
+            [InlineKeyboardButton("🔙 کدها", callback_data="a:coupons")],
+        ]),
+    )
+
+
+async def render_coupon_scope_picker(q, kind: str, scope_type: str):
+    """List concrete products/categories/plans to pin a code to."""
+    rows = []
+    if scope_type == COUPON_SCOPE_PRODUCT:
+        heading = "🧩 <b>انتخاب محصول</b>"
+        for pr in list_products():
+            title = str(pr["title"] or "").strip() or f"#{pr['id']}"
+            rows.append([InlineKeyboardButton(
+                f"🧩 {title}",
+                callback_data=f"a:cscope:{kind}:product:{pr['id']}",
+            )])
+    elif scope_type == COUPON_SCOPE_CATEGORY:
+        heading = "🗂 <b>انتخاب دسته‌بندی</b>"
+        for cat in list_plan_categories():
+            rows.append([InlineKeyboardButton(
+                f"🗂 {cat['title']}",
+                callback_data=f"a:cscope:{kind}:category:{cat['id']}",
+            )])
+    elif scope_type == COUPON_SCOPE_PLAN:
+        heading = "⚙️ <b>انتخاب پلن</b>"
+        for p in all_plans():
+            title = plan_display_title(p) or str(p["title"] or "") or f"#{p['id']}"
+            rows.append([InlineKeyboardButton(
+                f"⚙️ {title[:50]}",
+                callback_data=f"a:cscope:{kind}:plan:{p['id']}",
+            )])
+    else:
+        await render_coupon_scope_menu(q, kind)
+        return
+    if not rows:
+        await edit(
+            q,
+            heading + "\n\n⚠️ هنوز موردی ثبت نشده است.",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 محدوده", callback_data=f"a:cnew:{kind}")]
+            ]),
+        )
+        return
+    rows.append([InlineKeyboardButton(
+        "🔙 محدوده", callback_data=f"a:cnew:{kind}"
+    )])
+    await edit(q, heading + "\n\nیکی را انتخاب کن:", InlineKeyboardMarkup(rows))
 
 async def render_wheel_admin(q):
     """Owner view: switch, price, cadence, sectors, and what the wheel has paid."""

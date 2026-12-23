@@ -1186,10 +1186,47 @@ async def admin_callback(q, context, data: str):
         kind = data.rsplit(":", 1)[1]
         if kind not in COUPON_KINDS:
             return
-        set_action(aid, "coupon_step", f"{kind}|code||||")
+        if kind == KIND_WALLET:
+            set_action(aid, "coupon_step", "|".join([kind, "code", "", "", "", "", "all", "0"]))
+            await edit(
+                q,
+                f"🎟 <b>کد جدید — {COUPON_KIND_LABELS.get(kind, kind)}</b>\n\n"
+                "کد را بفرست (۲ تا ۳۰ کاراکتر انگلیسی/عدد).\n"
+                "مثال: <code>GIFT50</code>",
+                InlineKeyboardMarkup([[InlineKeyboardButton("🔙 انصراف", callback_data="a:coupons")]]),
+            )
+            return
+        await render_coupon_scope_menu(q, kind)
+        return
+
+    if data.startswith("a:cscopeprod:") or data.startswith("a:cscopecat:") or data.startswith("a:cscopeplan:"):
+        parts = data.split(":")
+        scope_kind = "product" if parts[1] == "cscopeprod" else (
+            "category" if parts[1] == "cscopecat" else "plan"
+        )
+        kind = parts[2] if len(parts) > 2 else ""
+        if kind not in COUPON_KINDS:
+            return
+        await render_coupon_scope_picker(q, kind, scope_kind)
+        return
+
+    if data.startswith("a:cscope:"):
+        parts = data.split(":")
+        if len(parts) < 5:
+            return
+        kind, scope_raw, scope_sid = parts[2], parts[3], parts[4]
+        if kind not in COUPON_KINDS:
+            return
+        st, sid, error = normalize_coupon_scope(scope_raw, scope_sid)
+        if error or not st or sid is None:
+            await answer(q, error or "محدوده معتبر نیست.", True)
+            await render_coupon_scope_menu(q, kind)
+            return
+        set_action(aid, "coupon_step", "|".join([kind, "code", "", "", "", "", st, str(sid)]))
         await edit(
             q,
-            f"🎟 <b>کد جدید — {COUPON_KIND_LABELS.get(kind, kind)}</b>\n\n"
+            f"🎟 <b>کد جدید — {COUPON_KIND_LABELS.get(kind, kind)}</b>\n"
+            f"محدوده: <b>{esc(coupon_scope_title(st, sid))}</b>\n\n"
             "کد را بفرست (۲ تا ۳۰ کاراکتر انگلیسی/عدد).\n"
             "مثال: <code>GIFT50</code>",
             InlineKeyboardMarkup([[InlineKeyboardButton("🔙 انصراف", callback_data="a:coupons")]]),
@@ -1207,6 +1244,7 @@ async def admin_callback(q, context, data: str):
             "• نوع: <code>percent</code> / <code>fixed</code> / <code>wallet</code>\n"
             "• سقف: ۰ = نامحدود (برای wallet باید ≥۱ باشد)\n"
             "• روز: ۰ = بدون انقضا • پیشوند اختیاری (۱ تا ۶ کاراکتر)\n\n"
+            "• محدوده اختیاری (فیلد هشتم): <code>product:ID</code> / <code>category:ID</code> / <code>plan:ID</code> (خالی = عمومی)\n"
             "مثال‌ها:\n"
             "<code>20 | 8 | percent | 15 | 10 | 7 | ZK</code>\n"
             "<code>50 | 6-10 | fixed | 20000 | 1 | 0 | OFF</code>\n"
@@ -1223,8 +1261,9 @@ async def admin_callback(q, context, data: str):
             "<code>CODE | percent | 20 | 100</code>\n"
             "<code>OFF50 | fixed | 50000 | 20</code>\n"
             "<code>GIFT50 | wallet | 50000 | 100</code>\n\n"
-            "فیلدهای اختیاری: <code>| days | min_amount | max_discount</code>\n"
-            "عدد چهارم سقف استفاده است (۰ = نامحدود؛ برای کد هدیه اجباری ≥۱).",
+            "فیلدهای اختیاری: <code>| days | min_amount | max_discount | scope</code>\n"
+            "عدد چهارم سقف استفاده است (۰ = نامحدود؛ برای کد هدیه اجباری ≥۱).\n"
+            "محدوده: <code>product:3</code> / <code>category:2</code> / <code>plan:5</code> (خالی = عمومی).",
             parse_mode="HTML",
         )
         return
@@ -1255,6 +1294,7 @@ async def admin_callback(q, context, data: str):
             f" • مانده: <b>{remaining_txt}</b>",
             f"وضعیت: {'فعال ✅' if cp['is_active'] else 'غیرفعال ⛔'}",
             f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>",
+            f"محدوده: <b>{esc(coupon_scope_label(cp))}</b>",
         ]
         if min_amount:
             lines.append(f"حداقل سفارش: <b>{money(min_amount)}</b>")

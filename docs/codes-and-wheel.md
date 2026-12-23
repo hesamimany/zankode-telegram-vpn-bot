@@ -18,6 +18,28 @@ Every kind shares: `is_active`, an optional `expires_at`, `max_uses` with
 `used_count`, one use per user (`UNIQUE(coupon_id, user_id)`), and an optional
 `owner_user_id` for a code issued to one person (wheel prizes use it).
 
+### Scope (product-specific codes)
+
+`coupons.scope_type` / `scope_id` pin an order-discount code to one target:
+
+| `scope_type` | valid on | `scope_id` |
+|---|---|---|
+| `all` (default) | every order | `0` |
+| `product` | every plan under that product | `products.id` |
+| `category` | every plan whose product is in that category | `plan_categories.id` |
+| `plan` | exactly one plan variant | `plans.id` |
+
+Existing codes default to `all`, so nothing changes for them. `apply_coupon()`
+checks the order's `plan_id` against the scope inside the same transaction and
+refuses a mismatch with «این کد فقط برای … است». Wallet bonus codes have no
+order, so creating one with a non-`all` scope is refused.
+
+Admin guided creation asks for the scope right after the kind (general /
+product / category / plan, with a picker when a target is needed); the pipe
+forms accept an optional trailing scope token such as `product:3`,
+`category:2` or `plan:5` (`all` or empty = general). The coupon list marks a
+scoped code with 🧩 and its page shows the resolved scope name.
+
 `create_coupon()` in `zankode/storage.py` is the only writer, so the guided
 admin flow, the pipe form and the wheel cannot create a code the redemption
 path would have to reject.

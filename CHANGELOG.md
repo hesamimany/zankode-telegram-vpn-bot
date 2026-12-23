@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Product-specific discount codes** (`coupons.scope_type` / `scope_id`):
+  codes can now be scoped to a category (`category`), a product (`product`), or
+  a single plan variant (`plan`); existing codes stay general (`all`). The
+  guided admin flow asks for the scope right after the kind and offers pickers
+  for products/categories/plans; the pipe/quick and bulk text forms accept an
+  optional trailing scope token (`product:3`, `category:2`, `plan:5`). Applying
+  a scoped code to a different product/plan is refused with the target named
+  («این کد فقط برای … است»), wallet bonus codes reject a non-general scope, and
+  the coupon list marks scoped codes with 🧩.
 - **Wallet payment is now always visible on the payment page**: the invoice
   screen (and the payer-card step) always shows **⚡ پرداخت از کیف پول** with
   the wallet balance, instead of hiding the button when the balance is short;

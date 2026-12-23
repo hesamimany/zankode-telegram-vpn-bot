@@ -170,6 +170,53 @@ class UsageAndBulkCouponTest(unittest.IsolatedAsyncioTestCase):
         callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn("a:cbadd", callbacks)
 
+    async def test_coupon_add_text_form_accepts_scope_token(self):
+        product = storage.create_product("محصول خاص", kind="license")
+        storage.set_action(OWNER_ID, "coupon_add")
+        message = SimpleNamespace(
+            text=f"SCOPEQ | percent | 10 | 5 | 7 | 0 | 0 | product:{product}",
+            reply_text=AsyncMock(), chat_id=OWNER_ID, message_id=1,
+        )
+        update = SimpleNamespace(
+            effective_message=message, effective_user=SimpleNamespace(id=OWNER_ID)
+        )
+        handled = await msg_handlers.admin_action(
+            update, SimpleNamespace(bot=AsyncMock()),
+            {"action": "coupon_add", "payload": ""},
+        )
+        self.assertTrue(handled)
+        cp = storage.coupon_by_code("SCOPEQ")
+        self.assertIsNotNone(cp)
+        self.assertEqual(storage.coupon_scope(cp), ("product", product))
+
+    async def test_coupon_step_flow_keeps_scope_through_all_prompts(self):
+        product = storage.create_product("محصول مرحله‌ای", kind="license")
+        storage.set_action(
+            OWNER_ID, "coupon_step",
+            "|".join(["percent", "code", "", "", "", "", "product", str(product)]),
+        )
+
+        async def send(text):
+            message = SimpleNamespace(
+                text=text, reply_text=AsyncMock(), chat_id=OWNER_ID, message_id=1,
+            )
+            update = SimpleNamespace(
+                effective_message=message, effective_user=SimpleNamespace(id=OWNER_ID)
+            )
+            with patch.object(storage, "ADMIN_USER_ID", OWNER_ID):
+                await msg_handlers.admin_action(
+                    update, SimpleNamespace(bot=AsyncMock()),
+                    {"action": "coupon_step", "payload": storage.get_action(OWNER_ID)["payload"]},
+                )
+
+        await send("STEPQ")
+        await send("10")
+        await send("5")
+        await send("0")
+        cp = storage.coupon_by_code("STEPQ")
+        self.assertIsNotNone(cp)
+        self.assertEqual(storage.coupon_scope(cp), ("product", product))
+
 
 if __name__ == "__main__":
     unittest.main()

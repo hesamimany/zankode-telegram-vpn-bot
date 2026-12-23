@@ -839,14 +839,14 @@ async def admin_action(update, context, a) -> bool:
         if not m.text:
             return True
         parts = [x.strip() for x in m.text.split("|")]
-        if len(parts) < 5 or len(parts) > 7:
+        if len(parts) < 5 or len(parts) > 8:
             await m.reply_text(
-                "فرمت: <code>تعداد | طول | نوع | مقدار | سقف | روز | پیشوند</code>",
+                "فرمت: <code>تعداد | طول | نوع | مقدار | سقف | روز | پیشوند | محدوده</code>",
                 parse_mode="HTML",
             )
             return True
-        parts += [""] * (7 - len(parts))
-        count_s, len_s, kind_s, val_s, max_s, days_s, prefix = parts[:7]
+        parts += [""] * (8 - len(parts))
+        count_s, len_s, kind_s, val_s, max_s, days_s, prefix, scope_tok = parts[:8]
         count = to_int(count_s)
         len_match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", len_s or "")
         if not len_match:
@@ -873,22 +873,31 @@ async def admin_action(update, context, a) -> bool:
                 parse_mode="HTML",
             )
             return True
+        scope_parsed = parse_coupon_scope_token(scope_tok)
+        if scope_parsed is None:
+            await m.reply_text(
+                "محدوده معتبر نیست؛ خالی بگذار یا مثل <code>product:3</code> / <code>category:2</code> / <code>plan:5</code> بفرست."
+            )
+            return True
+        scope_type, scope_id = scope_parsed
         ok, result = bulk_create_coupons(
             count, kind, value, max_uses,
             min_len=min_len, max_len=max_len, prefix=prefix,
             expires_at=coupon_expiry_from_days(days),
+            scope_type=scope_type, scope_id=scope_id,
         )
         if not ok:
             await m.reply_text(f"❌ {result}")
             return True
         clear_action(aid)
-        audit(aid, "coupon_bulk", f"{kind}:{len(result)}:{prefix}")
+        audit(aid, "coupon_bulk", f"{kind}:{len(result)}:{prefix}:{scope_type}")
         value_label = f"{value}%" if kind == KIND_PERCENT else money(value)
         header = (
             f"✅ <b>{len(result)} کد ساخته شد</b>\n"
             f"نوع: {COUPON_KIND_LABELS.get(kind, kind)} • مقدار: {value_label}\n"
             f"سقف هر کد: {'نامحدود' if max_uses <= 0 else max_uses}"
-            f" • اعتبار: {'بدون انقضا' if days <= 0 else f'{days} روز'}\n\n"
+            f" • اعتبار: {'بدون انقضا' if days <= 0 else f'{days} روز'}\n"
+            f"محدوده: {esc(coupon_scope_title(scope_type, scope_id))}\n\n"
         )
         chunks = []
         cur = header
@@ -910,15 +919,15 @@ async def admin_action(update, context, a) -> bool:
     if name == "coupon_add":
         if not m.text: return True
         p = [x.strip() for x in m.text.split("|")]
-        if len(p) < 4 or len(p) > 7:
+        if len(p) < 4 or len(p) > 8:
             await m.reply_text(
                 "فرمت: <code>CODE | percent/fixed/wallet | value | max_uses</code>\n"
-                "اختیاری: <code>| days | min_amount | max_discount</code>",
+                "اختیاری: <code>| days | min_amount | max_discount | scope</code>",
                 parse_mode="HTML",
             )
             return True
-        p += [""] * (7 - len(p))
-        code, kind, val_s, max_s, days_s, min_s, cap_s = p[:7]
+        p += [""] * (8 - len(p))
+        code, kind, val_s, max_s, days_s, min_s, cap_s, scope_tok = p[:8]
         kind = kind.lower()
         val, maxu = to_int(val_s), to_int(max_s)
         days = to_int(days_s) if days_s else 0
@@ -926,11 +935,18 @@ async def admin_action(update, context, a) -> bool:
         max_discount = to_int(cap_s) if cap_s else 0
         if val is None or maxu is None or days is None or min_amount is None or max_discount is None:
             await m.reply_text("مقادیر نامعتبر."); return True
+        scope_parsed = parse_coupon_scope_token(scope_tok)
+        if scope_parsed is None:
+            await m.reply_text("محدوده معتبر نیست؛ خالی بگذار یا مثل <code>product:3</code> بفرست.")
+            return True
+        scope_type, scope_id = scope_parsed
         ok, result = create_coupon(
             code, kind, val, maxu,
             expires_at=coupon_expiry_from_days(days),
             min_amount=min_amount,
             max_discount=max_discount,
+            scope_type=scope_type,
+            scope_id=scope_id,
         )
         if not ok:
             await m.reply_text(f"❌ {result}"); return True
@@ -942,15 +958,20 @@ async def admin_action(update, context, a) -> bool:
         if not m.text:
             return True
         parts = (payload or "").split("|")
-        parts += [""] * (6 - len(parts))
-        kind, field, code, val_s, max_s, days_s = parts[:6]
+        parts += [""] * (8 - len(parts))
+        kind, field, code, val_s, max_s, days_s, scope_type, scope_sid = parts[:8]
+        scope_type = scope_type or COUPON_SCOPE_ALL
+        scope_id = to_int(scope_sid) or 0
 
         if field == "code":
             new_code = m.text.strip().upper().replace(" ", "")
             if not re.fullmatch(r"[A-Z0-9_-]{2,30}", new_code):
                 await m.reply_text("کد باید ۲ تا ۳۰ کاراکتر انگلیسی/عدد باشد؛ دوباره بفرست:")
                 return True
-            set_action(aid, "coupon_step", f"{kind}|value|{new_code}|||")
+            set_action(
+                aid, "coupon_step",
+                "|".join([kind, "value", new_code, "", "", "", scope_type, str(scope_id)]),
+            )
             if kind == "wallet":
                 prompt = (
                     f"💰 مبلغ شارژ کیف پول را به تومان بفرست.\n"
@@ -968,7 +989,10 @@ async def admin_action(update, context, a) -> bool:
             if value is None or value <= 0:
                 await m.reply_text("فقط عدد مثبت بفرست:")
                 return True
-            set_action(aid, "coupon_step", f"{kind}|max|{code}|{value}||")
+            set_action(
+                aid, "coupon_step",
+                "|".join([kind, "max", code, str(value), "", "", scope_type, str(scope_id)]),
+            )
             extra = (
                 "برای کد هدیه نقدی اجباری است (حداقل ۱)."
                 if kind == "wallet" else "۰ یعنی نامحدود."
@@ -984,7 +1008,10 @@ async def admin_action(update, context, a) -> bool:
             if kind == "wallet" and max_uses <= 0:
                 await m.reply_text("کد هدیه نقدی نمی‌تواند نامحدود باشد؛ حداقل ۱ بفرست.")
                 return True
-            set_action(aid, "coupon_step", f"{kind}|days|{code}|{val_s}|{max_uses}|")
+            set_action(
+                aid, "coupon_step",
+                "|".join([kind, "days", code, val_s, str(max_uses), "", scope_type, str(scope_id)]),
+            )
             await m.reply_text("🗓 مدت اعتبار به روز را بفرست؛ ۰ یعنی بدون انقضا.")
             return True
 
@@ -998,6 +1025,8 @@ async def admin_action(update, context, a) -> bool:
             ok, result = create_coupon(
                 code, kind, value, max_uses,
                 expires_at=coupon_expiry_from_days(days),
+                scope_type=scope_type,
+                scope_id=scope_id,
             )
             if not ok:
                 await m.reply_text(f"❌ {result}\nدوباره از «➕ ساخت کد» شروع کن.")
