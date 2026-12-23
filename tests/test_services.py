@@ -12,6 +12,32 @@ from zankode import config as zconfig
 from zankode import notify, services, storage
 
 
+class AnswerFallbackTest(unittest.IsolatedAsyncioTestCase):
+    """A warning must still be visible when the callback was already answered."""
+
+    async def test_rejected_second_answer_falls_back_to_reply(self):
+        from telegram.error import BadRequest
+
+        replied = []
+
+        class _Msg:
+            async def reply_text(self, text, **kwargs):
+                replied.append(text)
+
+        class _Q:
+            message = _Msg()
+
+            async def answer(self, text="", show_alert=False):
+                raise BadRequest("query is too old")
+
+        await services.answer(_Q(), "کمبود ۵۰,۰۰۰ تومان", True)
+        self.assertEqual(replied, ["کمبود ۵۰,۰۰۰ تومان"])
+
+        # An empty ack (router) must not send a chat message on failure.
+        await services.answer(_Q())
+        self.assertEqual(replied, ["کمبود ۵۰,۰۰۰ تومان"])
+
+
 class NotifyTargetTest(unittest.IsolatedAsyncioTestCase):
     """A background job only has the Bot, and PTB's ``Bot.bot`` is a User."""
 

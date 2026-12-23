@@ -240,6 +240,7 @@ class PaymentFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.wallet_balance(self.uid), 100_000)
         alert = " ".join(str(a) for a in answer.await_args.args if isinstance(a, str))
         self.assertIn("کمبود", alert)
+        self.assertIn("کمبود", self._edited_text(edit))
 
     # -- crypto ---------------------------------------------------------
 
