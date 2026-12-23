@@ -388,6 +388,19 @@ def product_plans_kb(product_id: int) -> InlineKeyboardMarkup:
     ])
     return InlineKeyboardMarkup(rows)
 
+def card_code(number: str, *, masked: bool = False) -> str:
+    """A card number that reads left-to-right inside a Persian message.
+
+    The four-digit groups are separated by spaces, which the bidi algorithm
+    reorders ("2233 5544 9911 6037") when the content sits inside an RTL
+    paragraph. The existing ``rtl_safe`` pass deliberately leaves ``<code>``
+    contents alone so users copy clean values, so the isolate is placed
+    *outside* the code tag: Telegram lays the groups in order and tapping the
+    code still copies only the digits and spaces (no invisible U+2066).
+    """
+    return f"{LRI}<code>{esc(format_card(number, masked=masked))}</code>{PDI}"
+
+
 def order_card_block(o) -> str:
     """The destination card the buyer must pay to, as frozen on the order.
 
@@ -413,7 +426,7 @@ def order_card_block(o) -> str:
         )
     block = (
         "💳 <b>شماره کارت جهت واریز</b>\n"
-        f"<code>{esc(format_card(number))}</code>\n"
+        f"{card_code(number)}\n"
         f"👤 به نام: <b>{esc(holder or '—')}</b>"
     )
     if bank:
@@ -432,7 +445,7 @@ def payer_card_line(o) -> str:
     if not number:
         return ""
     bank = str(o["payer_card_bank"] or "") if o is not None else ""
-    line = f"🧾 کارت پرداخت‌کننده: <code>{esc(format_card(number, masked=True))}</code>"
+    line = f"🧾 کارت پرداخت‌کننده: {card_code(number, masked=True)}"
     if bank:
         line += f" • {esc(bank)}"
     return line
@@ -473,10 +486,14 @@ def crypto_order_block(o) -> str:
 def payment_kb(oid: int) -> InlineKeyboardMarkup:
     o = get_order(oid)
     rows = []
-    if o and o["status"] == AWAIT_RECEIPT and wallet_balance(int(o["user_id"])) >= int(o["final_amount"]):
+    # Always offered on an open order, not only when the balance already covers
+    # it: hiding the button behind the balance check made the wallet look like
+    # a feature that did not exist. Pressing it with a short balance explains
+    # the exact shortfall instead.
+    if o and o["status"] in (AWAIT_RECEIPT, REJECTED):
         rows.append([
             user_button(
-                "⚡ پرداخت فوری از کیف پول",
+                "⚡ پرداخت از کیف پول",
                 callback_data=f"u:walletpay:{oid}",
                 style="success",
                 icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID,
@@ -527,6 +544,7 @@ def payment_text(o) -> str:
         f"💵 قیمت پایه: {money(o['base_amount'])}\n"
         f"🎟 تخفیف شما: {money(o['discount_amount'])}\n"
         f"💰 مبلغ قابل پرداخت: <b>{money(o['final_amount'])}</b>\n"
+        f"💳 موجودی کیف پول: <b>{money(wallet_balance(int(o['user_id'])))}</b>\n"
     )
 
     if str(o["payment_method"] or "") == "crypto" and o["crypto_invoice_id"]:
@@ -865,9 +883,9 @@ def admin_order_text(o) -> str:
     else:
         snapshot = str(o["card_number_snapshot"] or "")
         if snapshot:
-            pay_lines.append(f"💳 کارت مقصد: <code>{esc(format_card(snapshot))}</code>")
+            pay_lines.append(f"💳 کارت مقصد: {card_code(snapshot)}")
     if o["payer_card"]:
-        payer = f"🧾 کارت پرداخت‌کننده: <code>{esc(format_card(str(o['payer_card'])))}</code>"
+        payer = f"🧾 کارت پرداخت‌کننده: {card_code(str(o['payer_card']))}"
         if o["payer_card_bank"]:
             payer += f" • {esc(o['payer_card_bank'])}"
         pay_lines.append(payer)

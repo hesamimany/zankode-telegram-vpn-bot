@@ -25,6 +25,7 @@ an incoming transfer, and the last four digits plus the BIN are shown back.
 
 from __future__ import annotations
 
+import random
 import re
 from typing import Any, Optional
 
@@ -135,6 +136,7 @@ def _row_to_card(row) -> dict[str, Any]:
         "bank": str(row["bank"] or ""),
         "note": str(row["note"] or ""),
         "is_active": int(row["is_active"] or 0),
+        "in_shuffle": int(row["in_shuffle"] or 0),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -165,6 +167,42 @@ def active_card() -> Optional[dict[str, Any]]:
             "SELECT * FROM payment_cards WHERE is_active=1 ORDER BY id LIMIT 1"
         ).fetchone()
     return _row_to_card(row) if row else None
+
+
+def shuffle_cards() -> list[dict[str, Any]]:
+    """Cards currently in the random-rotation pool, stable order by id."""
+    with db() as c:
+        rows = c.execute(
+            "SELECT * FROM payment_cards WHERE in_shuffle=1 ORDER BY id ASC"
+        ).fetchall()
+    return [_row_to_card(r) for r in rows]
+
+
+def destination_card_for_order() -> Optional[dict[str, Any]]:
+    """Pick the destination card a new order will freeze.
+
+    When at least one card is added to the shuffle pool, a random member of
+    that pool is used so orders rotate between cards; otherwise the single
+    active card is the destination, exactly as before.
+    """
+    pool = shuffle_cards()
+    if pool:
+        return random.choice(pool)
+    return active_card()
+
+
+def set_shuffle(card_id: Any, enabled: bool, actor: Optional[int] = None) -> bool:
+    """Add a card to, or remove it from, the random-rotation pool."""
+    card = get_card(card_id)
+    if not card:
+        return False
+    with db() as c:
+        c.execute(
+            "UPDATE payment_cards SET in_shuffle=?, updated_at=? WHERE id=?",
+            (1 if enabled else 0, now(), card["id"]),
+        )
+    audit(actor, "card_shuffle", f"card={card['id']};{'on' if enabled else 'off'}")
+    return True
 
 
 def count_cards() -> int:
@@ -329,10 +367,15 @@ def summary_line() -> str:
     if not cards:
         return "بدون کارت فعال"
     active = next((c for c in cards if c["is_active"]), None)
+    shuffled = sum(1 for c in cards if c["in_shuffle"])
+    tail = active["card_number"][-4:] if active else ""
     if not active:
-        return f"{len(cards)} کارت • هیچ‌کدام فعال نیست"
-    tail = active["card_number"][-4:]
-    return f"{len(cards)} کارت • فعال: ****{tail}"
+        base = f"{len(cards)} کارت • هیچ‌کدام فعال نیست"
+    else:
+        base = f"{len(cards)} کارت • فعال: ****{tail}"
+    if shuffled:
+        base += f" • 🔀 چرخش: {shuffled} کارت"
+    return base
 
 
 __all__ = [
@@ -344,6 +387,7 @@ __all__ = [
     "bank_for",
     "count_cards",
     "delete_card",
+    "destination_card_for_order",
     "ensure_legacy_card",
     "format_card",
     "get_card",
@@ -351,6 +395,8 @@ __all__ = [
     "luhn_valid",
     "normalize_card_number",
     "parse_card_input",
+    "set_shuffle",
+    "shuffle_cards",
     "summary_line",
     "update_card",
 ]

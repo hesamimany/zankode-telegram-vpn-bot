@@ -20,7 +20,7 @@ from ..xuimanage import reset_client_traffic, set_client_enabled
 from .. import wheel as wheelmod
 from ..payments import crypto as crypto_pay
 from ..payments.cards import (
-    activate_card, delete_card, ensure_legacy_card, get_card,
+    activate_card, delete_card, ensure_legacy_card, get_card, set_shuffle,
 )
 
 async def admin_callback(q, context, data: str):
@@ -1882,6 +1882,20 @@ async def admin_callback(q, context, data: str):
         card_id = to_int(data.rsplit(":", 1)[1])
         if activate_card(card_id, actor=aid):
             await answer(q, "این کارت فعال شد.")
+        else:
+            await answer(q, "کارت پیدا نشد.", True)
+        await render_card(q, card_id)
+        return
+
+    if data.startswith("a:cardshuffle:"):
+        card_id = to_int(data.rsplit(":", 1)[1])
+        card = get_card(card_id)
+        if not card:
+            await answer(q, "کارت پیدا نشد.", True)
+            return
+        enabled = not bool(card["in_shuffle"])
+        if set_shuffle(card["id"], enabled, actor=aid):
+            await answer(q, "به چرخش تصادفی اضافه شد." if enabled else "از چرخش تصادفی حذف شد.")
         else:
             await answer(q, "کارت پیدا نشد.", True)
         await render_card(q, card_id)

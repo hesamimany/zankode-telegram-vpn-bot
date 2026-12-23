@@ -13,10 +13,11 @@ The invariants worth holding onto:
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from zankode import storage, ui
 from zankode.payments import cards
-from zankode.utils import LRI, PDI, now
+from zankode.utils import LRI, PDI, now, rtl_safe
 
 GOOD_CARD = "6037991155442233"       # بانک ملی, valid Luhn
 GOOD_CARD_2 = "6104337812345674"     # بانک ملت
@@ -213,6 +214,70 @@ class OrderCardSnapshotTest(_CardTestBase):
         oid = storage.create_order(503, plan, storage.iran_now(), "test")
         storage.update_status(oid, storage.CANCELLED)
         self.assertFalse(storage.set_payer_card(oid, GOOD_CARD_2))
+
+
+class CardShuffleTest(_CardTestBase):
+    def test_pool_defaults_to_active_card_and_uses_random_member_when_set(self):
+        first, _ = cards.add_card(GOOD_CARD, "اول")
+        second, _ = cards.add_card(GOOD_CARD_2, "دوم")
+
+        self.assertEqual(cards.shuffle_cards(), [])
+        self.assertEqual(cards.destination_card_for_order()["id"], first)
+
+        self.assertTrue(cards.set_shuffle(second, True))
+        self.assertEqual([c["id"] for c in cards.shuffle_cards()], [second])
+        self.assertEqual(cards.destination_card_for_order()["id"], second)
+
+        self.assertTrue(cards.set_shuffle(second, False))
+        self.assertEqual(cards.destination_card_for_order()["id"], first)
+
+    def test_unknown_card_cannot_join_the_pool(self):
+        self.assertFalse(cards.set_shuffle(9999, True))
+
+    def test_order_freezes_the_random_pick_and_ignores_non_pool_cards(self):
+        first, _ = cards.add_card(GOOD_CARD, "اول")
+        second, _ = cards.add_card(GOOD_CARD_2, "دوم")
+        cards.set_shuffle(second, True)
+        plan = self.make_plan()
+        self.make_user(504)
+
+        seen_pools = []
+
+        def pick(pool):
+            seen_pools.append([c["id"] for c in pool])
+            return pool[-1]
+
+        with patch.object(cards.random, "choice", side_effect=pick):
+            oid = storage.create_order(504, plan, storage.iran_now(), "test")
+
+        self.assertEqual(seen_pools, [[second]])
+        order = storage.get_order(oid)
+        self.assertEqual(order["card_id"], second)
+        self.assertEqual(order["card_number_snapshot"], GOOD_CARD_2)
+        text = _strip(ui.payment_text(order))
+        self.assertIn("6104 3378 1234 5674", text)
+        self.assertNotIn("6037 9911 5544 2233", text)
+
+
+class CardNumberDisplayTest(_CardTestBase):
+    def test_card_code_isolate_sits_outside_the_copyable_entity(self):
+        cards.add_card(GOOD_CARD, "کارت مقصد")
+        plan = self.make_plan()
+        self.make_user(505)
+        oid = storage.create_order(505, plan, storage.iran_now(), "test")
+
+        text = ui.payment_text(storage.get_order(oid))
+        expected = f"{LRI}<code>6037 9911 5544 2233</code>{PDI}"
+        self.assertIn(expected, text)
+
+        # The outgoing RTL pass must keep the isolate, and the code body itself
+        # must stay free of invisible characters so tapping copies clean digits.
+        sent = rtl_safe(text)
+        self.assertIn(expected, sent)
+        inner = sent.split("<code>", 1)[1].split("</code>", 1)[0]
+        self.assertEqual(inner, "6037 9911 5544 2233")
+        self.assertNotIn(LRI, inner)
+        self.assertNotIn(PDI, inner)
 
 
 class CardBackendPortabilityTest(unittest.TestCase):

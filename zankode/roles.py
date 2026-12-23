@@ -121,8 +121,8 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     # Card-to-card destination cards + crypto invoices. Prefix order matters
     # only for readability; resolution is longest-prefix-wins.
     CAP_PAYMENTS: (
-        "a:pay", "a:cards", "a:cardsadd", "a:card:", "a:cardact:",
-        "a:carddel:", "a:carddelok:", "a:cardedit:",
+        "a:pay", "a:cards", "a:cardsadd", "a:cardshuffle:", "a:card:",
+        "a:cardact:", "a:carddel:", "a:carddelok:", "a:cardedit:",
         "a:crypto", "a:cryptochain:", "a:cryptotoggle", "a:cryptorate",
         "a:cryptottl", "a:cryptoseed", "a:cryptorefresh",
         # Withdrawal destination + address list for manual withdrawal.
