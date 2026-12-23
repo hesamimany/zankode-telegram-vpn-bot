@@ -94,6 +94,13 @@ class BonusCodeCreationTest(_DbCase):
         self.assertFalse(ok)
         self.assertIn("قبلاً", msg)
 
+    def test_code_case_is_preserved_for_mixed_input(self):
+        ok, code = create_coupon(" offMiXed10 ", "percent", 10, 5)
+        self.assertTrue(ok)
+        self.assertEqual(code, "offMiXed10")
+        self.assertEqual(coupon_by_code("offMiXed10")["code"], "offMiXed10")
+        self.assertEqual(coupon_by_code("OFFMIXED10")["code"], "offMiXed10")
+
 
 class BonusCodeRedemptionTest(_DbCase):
     def test_wallet_credit_is_exactly_once(self):

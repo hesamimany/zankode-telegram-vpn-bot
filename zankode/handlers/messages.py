@@ -964,8 +964,8 @@ async def admin_action(update, context, a) -> bool:
         scope_id = to_int(scope_sid) or 0
 
         if field == "code":
-            new_code = m.text.strip().upper().replace(" ", "")
-            if not re.fullmatch(r"[A-Z0-9_-]{2,30}", new_code):
+            new_code = m.text.strip().replace(" ", "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{2,30}", new_code):
                 await m.reply_text("کد باید ۲ تا ۳۰ کاراکتر انگلیسی/عدد باشد؛ دوباره بفرست:")
                 return True
             set_action(

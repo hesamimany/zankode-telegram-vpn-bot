@@ -4746,8 +4746,8 @@ def create_coupon(
     Every rule lives here so the legacy pipe form and the guided admin flow
     cannot create a code that the redemption path would have to reject.
     """
-    code = (code or "").strip().upper().replace(" ", "")
-    if not re.fullmatch(r"[A-Z0-9_-]{2,30}", code):
+    code = (code or "").strip().replace(" ", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{2,30}", code):
         return False, "کد باید ۲ تا ۳۰ کاراکتر انگلیسی/عدد باشد."
     if kind not in COUPON_KINDS:
         return False, "نوع کد نامعتبر است."
