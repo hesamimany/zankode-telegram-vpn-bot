@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Added
+- **Wallet payment is now always visible on the payment page**: the invoice
+  screen (and the payer-card step) always shows **⚡ پرداخت از کیف پول** with
+  the wallet balance, instead of hiding the button when the balance is short;
+  pressing it with insufficient funds names the exact shortfall. Wallet payment
+  works without a payer card, for rejected orders too, and clears the pending
+  step after success.
+- **Random card rotation for card-to-card destinations**: each payment card has
+  a **🔀 افزودن به چرخش** toggle (`payment_cards.in_shuffle`); when the pool is
+  non-empty every new order freezes a random card from it, and an empty pool
+  falls back to the single active card. The admin card list marks shuffled cards
+  with 🔀 and the payments hub reports how many cards are in rotation.
+- **Fixed reversed card number groups in RTL messages**: card numbers are
+  now wrapped in an LTR isolate placed outside the `<code>` entity, so
+  `6037 9911 5544 2233` reads in order while tapping still copies clean digits.
 - **Bulk coupon/bonus-code creation with random codes**: **🎟 کدها → ⚡ ساخت گروهی** takes `تعداد | طول | نوع | مقدار | سقف | روز | پیشوند` (e.g. `20 | 8-12 | percent | 15 | 10 | 7 | ZK`), generates 1–200 unique codes in one transaction with per-code random length, optional prefix, and the same validation rules as single creation (percent/fixed/wallet). Codes are printed in copyable chunks with a link back to the coupon list.
 - **Remaining quota and time on admin views**: the admin order page now shows used/total traffic, remaining volume and remaining days/hours (or «بدون انقضا ♾» / «منقضی شده»), and the admin user profile lists the user's purchased services with the same remaining quota + time summary.
 - **Broadcast (پیام همگانی / هدفمند) rebuilt on one persistent engine.** Sending a message now shows a confirmation card (recipients count, «✅ ارسال», «🧪 تست به خودم», «❌ انصراف») instead of blasting immediately; jobs live in `broadcast_jobs` and resume from the persisted cursor after a restart; progress message has a «⏹ توقف ارسال» button; final report separates ✅ sent, ⛔ blocked/deleted (flagged `is_blocked=1`, skipped in future blasts) and ❌ other failures; global blasts exclude admin accounts. See `docs/broadcast.md`.

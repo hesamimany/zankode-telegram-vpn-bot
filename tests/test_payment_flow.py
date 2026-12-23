@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from zankode import storage
+from zankode import storage, ui
 from zankode.handlers import messages as msg_handlers
 from zankode.handlers import user as user_handlers
 from zankode.payments import crypto as crypto_pay
@@ -194,6 +194,52 @@ class PaymentFlowTest(unittest.IsolatedAsyncioTestCase):
         _, _, keyboard = edit.await_args.args
         labels = [b.text for row in keyboard.inline_keyboard for b in row]
         self.assertTrue(any("ادامه پرداخت" in label for label in labels), labels)
+
+    # -- wallet ------------------------------------------------------------
+
+    async def test_payer_card_prompt_offers_wallet_payment(self):
+        answer, edit = await self._callback(f"u:buy:{self.pid}")
+        _, _, keyboard = edit.await_args.args
+        labels = [b.text for row in keyboard.inline_keyboard for b in row]
+        callbacks = [b.callback_data for row in keyboard.inline_keyboard for b in row]
+        self.assertTrue(any("پرداخت از کیف پول" in label for label in labels), labels)
+        oid = storage.user_orders(self.uid)[0]["id"]
+        self.assertIn(f"u:walletpay:{oid}", callbacks)
+
+    async def test_payment_page_always_shows_wallet_button_and_balance(self):
+        await self._callback(f"u:buy:{self.pid}")
+        oid = int(storage.user_orders(self.uid)[0]["id"])
+        await self._send_text(PAYER_CARD)
+
+        keyboard = ui.payment_kb(oid)
+        labels = [b.text for row in keyboard.inline_keyboard for b in row]
+        self.assertTrue(any("پرداخت از کیف پول" in label for label in labels), labels)
+        self.assertIn("موجودی کیف پول", _strip(ui.payment_text(storage.get_order(oid))))
+
+    async def test_wallet_payment_works_without_a_payer_card(self):
+        await self._callback(f"u:buy:{self.pid}")
+        oid = int(storage.user_orders(self.uid)[0]["id"])
+        storage.change_wallet(self.uid, 250_000, "admin_adjust", note="test")
+
+        answer, edit = await self._callback(f"u:walletpay:{oid}")
+
+        order = storage.get_order(oid)
+        self.assertEqual(order["status"], storage.APPROVED)
+        self.assertEqual(storage.wallet_balance(self.uid), 0)
+        self.assertIsNone(storage.get_action(self.uid))
+        self.assertIn("پرداخت از کیف پول انجام شد", _strip(edit.await_args.args[1]))
+
+    async def test_wallet_payment_with_short_balance_reports_the_shortfall(self):
+        await self._callback(f"u:buy:{self.pid}")
+        oid = int(storage.user_orders(self.uid)[0]["id"])
+        storage.change_wallet(self.uid, 100_000, "admin_adjust", note="test")
+
+        answer, edit = await self._callback(f"u:walletpay:{oid}")
+
+        self.assertEqual(storage.get_order(oid)["status"], storage.AWAIT_RECEIPT)
+        self.assertEqual(storage.wallet_balance(self.uid), 100_000)
+        alert = " ".join(str(a) for a in answer.await_args.args if isinstance(a, str))
+        self.assertIn("کمبود", alert)
 
     # -- crypto ---------------------------------------------------------
 

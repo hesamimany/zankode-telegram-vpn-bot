@@ -23,13 +23,20 @@ import asyncio
 PAYER_CARD_PROMPT = (
     "💳 <b>یک قدم تا فاکتور</b>\n\n"
     "برای تطبیق واریزی، شماره کارتی که با آن پرداخت می‌کنید را ارسال کنید.\n"
-    "مبلغ باید از همین کارت واریز شود تا سفارش سریع‌تر تأیید شود.\n\n"
-    "مثال: <code>6037 9911 2233 4455</code>"
+    "مبلغ باید از همین کارت واریز شود تا سفارش سریع‌تر تأیید شود.\n"
+    "اگر می‌خواهید از کیف پول پرداخت کنید، دکمه «پرداخت از کیف پول» را بزنید.\n\n"
+    f"مثال: {card_code('6037991122334455')}"
 )
 
 
 def payer_card_kb(oid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
+        [user_button(
+            "⚡ پرداخت از کیف پول",
+            callback_data=f"u:walletpay:{oid}",
+            style="success",
+            icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID,
+        )],
         [user_button("❌ انصراف", callback_data="u:cancel", style="danger")],
         [user_button("↩️ بازگشت به سفارش", callback_data=f"u:order:{oid}", style="danger")],
     ])
@@ -933,7 +940,7 @@ async def user_callback(q, context, data: str):
     if data.startswith("u:walletpay:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
-        if not o or int(o["user_id"]) != uid or o["status"] != AWAIT_RECEIPT:
+        if not o or int(o["user_id"]) != uid or o["status"] not in (AWAIT_RECEIPT, REJECTED):
             await answer(q, "این سفارش قابل پرداخت از کیف پول نیست.", True)
             return
         amount = int(o["final_amount"])
@@ -941,16 +948,21 @@ async def user_callback(q, context, data: str):
         try:
             c.execute("BEGIN IMMEDIATE")
             row = c.execute("SELECT wallet_balance FROM users WHERE user_id=?", (uid,)).fetchone()
-            if not row or int(row["wallet_balance"] or 0) < amount:
+            balance = int(row["wallet_balance"] or 0) if row else 0
+            if balance < amount:
                 c.rollback()
-                await answer(q, "موجودی کیف پول کافی نیست.", True)
+                await answer(
+                    q,
+                    f"موجودی کیف پول کافی نیست. کمبود: {money(amount - balance)}",
+                    True,
+                )
                 return
             paid_at = now()
             cur = c.execute(
                 "UPDATE orders SET status=?,approved_at=?,purchased_at=COALESCE(purchased_at,?),"
                 "time_source=COALESCE(time_source,'server-tehran'),updated_at=? "
-                "WHERE id=? AND user_id=? AND status=?",
-                (APPROVED, paid_at, paid_at, paid_at, oid, uid, AWAIT_RECEIPT)
+                "WHERE id=? AND user_id=? AND status IN (?,?)",
+                (APPROVED, paid_at, paid_at, paid_at, oid, uid, AWAIT_RECEIPT, REJECTED)
             )
             if cur.rowcount != 1:
                 c.rollback(); await answer(q, "وضعیت سفارش تغییر کرده.", True); return
@@ -966,6 +978,7 @@ async def user_callback(q, context, data: str):
         finally:
             c.close()
         audit(uid, "wallet_order_payment", f"order={oid};amount={amount}")
+        clear_action(uid)
         delivered = await fulfill_approved_order(context, oid, actor="wallet")
         o = get_order(oid)
         msg = "✅ پرداخت از کیف پول انجام شد."
@@ -1241,8 +1254,7 @@ async def user_callback(q, context, data: str):
                 icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID
             )])
         if o["status"] in (AWAIT_RECEIPT, REJECTED):
-            if o["status"] == AWAIT_RECEIPT and wallet_balance(uid) >= int(o["final_amount"]):
-                rows.append([user_button("⚡ پرداخت از کیف پول", callback_data=f"u:walletpay:{oid}", style="success")])
+            rows.append([user_button("⚡ پرداخت از کیف پول", callback_data=f"u:walletpay:{oid}", style="success")])
             rows.append([user_button("💸 ارسال فیش", callback_data=f"u:receipt:{oid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_RECEIPT_ID)])
             if not o["coupon_code"] and o["status"] == AWAIT_RECEIPT:
                 rows.append([user_button("🎟️ کد تخفیف", callback_data=f"u:coupon:{oid}", style="primary", icon_custom_emoji_id=CUSTOM_EMOJI_COUPON_ID)])

@@ -1878,11 +1878,14 @@ async def render_payments(q):
         card_line = "هیچ کارتی ثبت نشده ⚠️"
     elif active:
         card_line = (
-            f"{len(cards)} کارت • فعال: <code>{esc(format_card(active['card_number']))}</code>"
+            f"{len(cards)} کارت • فعال: {card_code(active['card_number'])}"
             f" ({esc(active['holder'])})"
         )
     else:
         card_line = f"{len(cards)} کارت • هیچ‌کدام فعال نیست ⚠️"
+    shuffled = sum(1 for c in cards if c["in_shuffle"])
+    if shuffled:
+        card_line += f"\n🔀 چرخش تصادفی: {shuffled} کارت (هر سفارش یکی را تصادفی نشان می‌دهد)"
 
     crypto_line = "روشن ✅" if summary["enabled"] else "خاموش ⛔"
     if summary["network"] != "mainnet":
@@ -1915,23 +1918,26 @@ async def render_cards(q):
     rows = []
     for card in cards:
         mark = "✅ " if card["is_active"] else "▫️ "
+        if card["in_shuffle"]:
+            mark += "🔀 "
         bank = f" • {card['bank']}" if card["bank"] else ""
         rows.append([InlineKeyboardButton(
-            f"{mark}{format_card(card['card_number'])}{bank}",
+            f"{mark}{ltr(format_card(card['card_number']))}{bank}",
             callback_data=f"a:card:{card['id']}",
         )])
     rows.append([InlineKeyboardButton("➕ افزودن کارت", callback_data="a:cardsadd", style="success")])
     rows.append([InlineKeyboardButton("🔙 پرداخت‌ها", callback_data="a:pay")])
 
     if cards:
-        body = f"{len(cards)} کارت ثبت شده است. کارت فعال با ✅ مشخص می‌شود."
+        body = f"{len(cards)} کارت ثبت شده است. کارت فعال با ✅ و کارت‌های در چرخش با 🔀 مشخص می‌شوند."
     else:
         body = "هنوز کارتی ثبت نشده است. بدون کارت فعال، خرید کارت‌به‌کارت نمایش داده نمی‌شود."
     await edit(
         q,
         "🏦 <b>کارت‌های پرداخت</b>\n\n"
         f"{body}\n\n"
-        "فقط یک کارت می‌تواند فعال باشد و فاکتور جدید همیشه به کارت فعال اشاره می‌کند. "
+        "فقط یک کارت می‌تواند فعال باشد و اگر هیچ کارتی در چرخش نباشد، فاکتور جدید به کارت فعال اشاره می‌کند. "
+        "هر کارتی که به چرخش اضافه شود، برای فاکتورهای جدید به‌صورت تصادفی انتخاب می‌شود. "
         "فاکتورهای باز، همان کارتی را که هنگام ثبت نمایش داده شده نگه می‌دارند.",
         InlineKeyboardMarkup(rows),
     )
@@ -1956,17 +1962,23 @@ async def render_card(q, card_id):
             "✅ فعال کردن این کارت", callback_data=f"a:cardact:{card['id']}", style="success"
         )])
     rows.append([InlineKeyboardButton(
+        "⏹ حذف از چرخش" if card["in_shuffle"] else "🔀 افزودن به چرخش",
+        callback_data=f"a:cardshuffle:{card['id']}",
+        style="danger" if card["in_shuffle"] else "success",
+    )])
+    rows.append([InlineKeyboardButton(
         "🗑 حذف کارت", callback_data=f"a:carddel:{card['id']}", style="danger"
     )])
     rows.append([InlineKeyboardButton("🔙 کارت‌ها", callback_data="a:cards")])
 
     await edit(
         q,
-        f"🏦 <b>کارت {esc(format_card(card['card_number']))}</b>\n\n"
+        f"🏦 <b>کارت {esc(ltr(format_card(card['card_number'])))}</b>\n\n"
         f"👤 صاحب کارت: <b>{esc(card['holder'] or '—')}</b>\n"
         f"🏦 بانک: {esc(card['bank'] or 'نامشخص')}\n"
         f"📝 یادداشت: {esc(card['note'] or '—')}\n"
-        f"📌 وضعیت: {'فعال ✅' if card['is_active'] else 'غیرفعال'}\n\n"
+        f"📌 وضعیت: {'فعال ✅' if card['is_active'] else 'غیرفعال'}\n"
+        f"🔀 چرخش تصادفی: {'روشن ✅' if card['in_shuffle'] else 'خاموش'}\n\n"
         "ℹ️ شماره کارت قابل ویرایش نیست؛ برای تغییر شماره، کارت جدید اضافه و فعال کنید "
         "تا فاکتورهای باز به کارت اشتباه هدایت نشوند.",
         InlineKeyboardMarkup(rows),
@@ -1980,7 +1992,7 @@ async def render_card_delete(q, card_id):
         return
     await edit(
         q,
-        f"🗑 <b>حذف کارت {esc(format_card(card['card_number']))}</b>\n\n"
+        f"🗑 <b>حذف کارت {esc(ltr(format_card(card['card_number'])))}</b>\n\n"
         f"👤 {esc(card['holder'])}\n\n"
         "این کارت از فهرست حذف می‌شود. فاکتورهایی که قبلاً با این کارت صادر شده‌اند تغییری نمی‌کنند."
         + ("\n\n⚠️ این کارت فعال است؛ پس از حذف، قدیمی‌ترین کارت باقی‌مانده فعال می‌شود."

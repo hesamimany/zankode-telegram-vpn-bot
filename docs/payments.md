@@ -20,7 +20,13 @@ Card payments wait for a human; crypto payments wait for the chain.
 
 - **➕ افزودن کارت** — send `شماره کارت | نام صاحب کارت | بانک`. The bank is
   optional; it is filled from the card's BIN when omitted.
-- Tapping a card opens it: edit holder / bank / note, **✅ فعال کردن**, **🗑 حذف**.
+- Tapping a card opens it: edit holder / bank / note, **✅ فعال کردن**, **🔀 افزودن به چرخش**, **🗑 حذف**.
+- **Random card rotation**: any number of cards can be added to the shuffle pool
+  (`payment_cards.in_shuffle`). While the pool has at least one card, every new
+  order shows a random member of that pool and freezes it on the order exactly
+  like the active card. With an empty pool the single active card is used, so
+  a shop that never turns this on behaves as before. Non-pool cards are never
+  picked even if they are active.
 - Exactly **one** card is active. That is enforced by a partial unique index
   (`payment_cards(is_active) WHERE is_active = 1`), not by convention, so no bug
   can produce two "active" cards and an ambiguous invoice.
@@ -58,10 +64,24 @@ order, an admin matches the incoming transfer to the right order.
 ### Frozen destination card
 
 `create_order` writes `card_id`, `card_number_snapshot` and
-`card_holder_snapshot` onto the order. Switching the active card, editing the
-holder, or deleting the card afterwards **does not change what an open order
-tells the buyer to pay**. Orders created before this feature fall back to the
-currently active card when rendering.
+`card_holder_snapshot` onto the order. Switching the active card, changing the
+shuffle pool, editing the holder, or deleting the card afterwards **does not
+change what an open order tells the buyer to pay**. Orders created before this
+feature fall back to the currently active card when rendering.
+
+### Paying from the wallet
+
+The invoice screen always offers **⚡ پرداخت از کیف پول** on an open order and
+shows the wallet balance next to the payable amount; the payer-card step offers
+the same button so a wallet-only buyer never has to enter a card number. A
+wallet payment is atomic (deduct balance, write `wallet_transactions`, approve
+the order, deliver) and needs no payer card. Pressing it with a short balance
+refuses and names the exact shortfall instead of hiding the option.
+
+Card number rendering: the four-digit groups are wrapped in an LTR isolate
+placed **outside** the `<code>` tag, so the groups read left-to-right inside the
+Persian message while tapping the code still copies clean digits (no invisible
+U+2066).
 
 ### Upgrading an existing shop
 

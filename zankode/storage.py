@@ -587,6 +587,7 @@ def init_db():
             bank TEXT NOT NULL DEFAULT '',
             note TEXT NOT NULL DEFAULT '',
             is_active INTEGER NOT NULL DEFAULT 0,
+            in_shuffle INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -695,6 +696,8 @@ def init_db():
         ensure_column(c, "orders", "card_id", "INTEGER")
         ensure_column(c, "orders", "card_number_snapshot", "TEXT")
         ensure_column(c, "orders", "card_holder_snapshot", "TEXT")
+        # Random card rotation for card-to-card destinations.
+        ensure_column(c, "payment_cards", "in_shuffle", "INTEGER NOT NULL DEFAULT 0")
         # Crypto invoice binding (see zankode/payments/crypto.py).
         ensure_column(c, "orders", "crypto_invoice_id", "TEXT")
         ensure_column(c, "orders", "crypto_chain", "TEXT")
@@ -3134,12 +3137,13 @@ def create_order(
             owner_uid = int(uid)
 
     # Freeze the destination card onto the order. The buyer is told this number;
-    # an admin switching the active card afterwards must not change what an open
-    # order says. Imported lazily: payments.cards reads storage at import time.
+    # an admin switching the active card (or the shuffle pool) afterwards must
+    # not change what an open order says. Imported lazily: payments.cards reads
+    # storage at import time.
     card: Optional[dict[str, Any]] = None
     try:
-        from .payments.cards import active_card
-        card = active_card()
+        from .payments.cards import destination_card_for_order
+        card = destination_card_for_order()
     except Exception:                       # pragma: no cover - defensive
         log.warning("could not read the active payment card", exc_info=True)
 
