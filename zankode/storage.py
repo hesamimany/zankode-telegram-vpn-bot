@@ -270,7 +270,9 @@ def init_db():
             created_at TEXT NOT NULL,
             expires_at TEXT,
             min_amount INTEGER NOT NULL DEFAULT 0,
-            max_discount INTEGER NOT NULL DEFAULT 0
+            max_discount INTEGER NOT NULL DEFAULT 0,
+            scope_type TEXT NOT NULL DEFAULT 'all',
+            scope_id INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS coupon_uses(
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -718,6 +720,10 @@ def init_db():
         # A code issued to one person (referral reward, wheel prize). Empty for
         # the public codes anybody can use.
         ensure_column(c, "coupons", "owner_user_id", "INTEGER")
+        # Product/category/plan targeting for discount codes. Existing rows are
+        # general ('all') so nothing changes for codes created before this.
+        ensure_column(c, "coupons", "scope_type", "TEXT NOT NULL DEFAULT 'all'")
+        ensure_column(c, "coupons", "scope_id", "INTEGER NOT NULL DEFAULT 0")
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_wheel_spins_user "
             "ON wheel_spins(user_id,created_at)"
@@ -4421,6 +4427,27 @@ COUPON_KIND_LABELS = {
     KIND_WALLET: "هدیه نقدی (کیف پول)",
 }
 
+# Where a discount code is valid. `all` is the historical behaviour; the other
+# scopes pin a code to a product, a product category, or one plan variant.
+COUPON_SCOPE_ALL = "all"
+COUPON_SCOPE_PRODUCT = "product"
+COUPON_SCOPE_CATEGORY = "category"
+COUPON_SCOPE_PLAN = "plan"
+COUPON_SCOPES = (
+    COUPON_SCOPE_ALL, COUPON_SCOPE_PRODUCT, COUPON_SCOPE_CATEGORY, COUPON_SCOPE_PLAN,
+)
+COUPON_SCOPE_LABELS = {
+    COUPON_SCOPE_ALL: "عمومی",
+    COUPON_SCOPE_PRODUCT: "محصول",
+    COUPON_SCOPE_CATEGORY: "دسته‌بندی",
+    COUPON_SCOPE_PLAN: "پلن",
+}
+_COUPON_SCOPE_TABLES = {
+    COUPON_SCOPE_PRODUCT: "products",
+    COUPON_SCOPE_CATEGORY: "plan_categories",
+    COUPON_SCOPE_PLAN: "plans",
+}
+
 # A wallet code without a use cap would be an unlimited money printer, and a
 # single redemption above this ceiling is an accounting incident, not a promo.
 WALLET_CODE_MIN = 1_000
@@ -4449,7 +4476,133 @@ def coupon_limits(cp) -> dict[str, Any]:
         "expires_at": str(_coupon_field(cp, "expires_at", "") or ""),
         "min_amount": int(_coupon_field(cp, "min_amount", 0) or 0),
         "max_discount": int(_coupon_field(cp, "max_discount", 0) or 0),
+        "scope_type": str(_coupon_field(cp, "scope_type", COUPON_SCOPE_ALL) or COUPON_SCOPE_ALL),
+        "scope_id": int(_coupon_field(cp, "scope_id", 0) or 0),
     }
+
+
+def coupon_scope(cp) -> tuple[str, int]:
+    """Validated ``(scope_type, scope_id)`` of a coupon row."""
+    st = str(_coupon_field(cp, "scope_type", COUPON_SCOPE_ALL) or COUPON_SCOPE_ALL).strip().lower()
+    if st not in COUPON_SCOPES:
+        st = COUPON_SCOPE_ALL
+    try:
+        sid = int(_coupon_field(cp, "scope_id", 0) or 0)
+    except (TypeError, ValueError):
+        sid = 0
+    return st, sid
+
+
+def _coupon_scope_title(c, scope_type: str, scope_id: int) -> str:
+    st = str(scope_type or COUPON_SCOPE_ALL).strip().lower()
+    if st == COUPON_SCOPE_ALL or st not in COUPON_SCOPES:
+        return "عمومی (همه محصولات)"
+    sid = int(scope_id or 0)
+    title = ""
+    variant = ""
+    if st == COUPON_SCOPE_PRODUCT:
+        row = c.execute("SELECT title FROM products WHERE id=?", (sid,)).fetchone()
+        title = str(row["title"] or "") if row else ""
+    elif st == COUPON_SCOPE_CATEGORY:
+        row = c.execute("SELECT title FROM plan_categories WHERE id=?", (sid,)).fetchone()
+        title = str(row["title"] or "") if row else ""
+    else:
+        row = c.execute(
+            "SELECT COALESCE(NULLIF(pr.title,''), p.title) AS title, p.title AS variant "
+            "FROM plans p LEFT JOIN products pr ON pr.id=p.product_id WHERE p.id=?",
+            (sid,),
+        ).fetchone()
+        if row:
+            title = str(row["title"] or "")
+            variant = str(row["variant"] or "")
+    if variant and title and variant != title:
+        title = f"{title} — {variant}"
+    label = COUPON_SCOPE_LABELS.get(st, st)
+    return f"{label} «{title}»" if title else f"{label} (نامشخص)"
+
+
+def coupon_scope_title(scope_type: str, scope_id: int = 0) -> str:
+    with db() as c:
+        return _coupon_scope_title(c, scope_type, scope_id)
+
+
+def coupon_scope_label(cp) -> str:
+    st, sid = coupon_scope(cp)
+    return coupon_scope_title(st, sid)
+
+
+def normalize_coupon_scope(scope_type, scope_id) -> tuple[Optional[str], Optional[int], str]:
+    """Validate a requested scope; returns ``(type, id, error)``."""
+    st = str(scope_type or COUPON_SCOPE_ALL).strip().lower()
+    if st not in COUPON_SCOPES:
+        return None, None, "محدوده کد نامعتبر است."
+    if st == COUPON_SCOPE_ALL:
+        return st, 0, ""
+    try:
+        sid = int(scope_id or 0)
+    except (TypeError, ValueError):
+        sid = 0
+    if sid <= 0:
+        return None, None, "برای کد محدودشده باید یک مورد را انتخاب کنی."
+    table = _COUPON_SCOPE_TABLES[st]
+    with db() as c:
+        row = c.execute(f"SELECT id FROM {table} WHERE id=?", (sid,)).fetchone()
+    if not row:
+        return None, None, "محدوده انتخاب‌شده پیدا نشد."
+    return st, sid, ""
+
+
+def parse_coupon_scope_token(token: Any) -> Optional[tuple[str, int]]:
+    """Parse the compact text-form scope token: ``all`` or ``product:3``.
+
+    Accepts ``cat``/``category`` and a few Persian aliases; returns ``None``
+    for anything unparseable so the caller can refuse the whole form.
+    """
+    raw = str(token or "").strip().lower()
+    if not raw or raw in ("all", "*", "عمومی", "همه"):
+        return (COUPON_SCOPE_ALL, 0)
+    aliases = {
+        "cat": COUPON_SCOPE_CATEGORY,
+        "دسته": COUPON_SCOPE_CATEGORY,
+        "دسته‌بندی": COUPON_SCOPE_CATEGORY,
+        "محصول": COUPON_SCOPE_PRODUCT,
+        "پلن": COUPON_SCOPE_PLAN,
+    }
+    parts = re.split(r"[:=]", raw, maxsplit=1)
+    if len(parts) == 2:
+        st = aliases.get(parts[0].strip(), parts[0].strip())
+        if st in (COUPON_SCOPE_PRODUCT, COUPON_SCOPE_CATEGORY, COUPON_SCOPE_PLAN):
+            num = to_int(parts[1].strip())
+            if num is not None and num > 0:
+                return (st, num)
+    return None
+
+
+def _coupon_scope_error(c, cp, order) -> Optional[str]:
+    """Why this coupon cannot apply to this order's plan, or ``None``."""
+    st, sid = coupon_scope(cp)
+    if st == COUPON_SCOPE_ALL:
+        return None
+    plan = None
+    if order["plan_id"]:
+        plan = c.execute(
+            "SELECT p.id,p.product_id,pr.category_id AS product_category_id "
+            "FROM plans p LEFT JOIN products pr ON pr.id=p.product_id WHERE p.id=?",
+            (int(order["plan_id"]),),
+        ).fetchone()
+    if st == COUPON_SCOPE_PLAN:
+        if plan and int(plan["id"]) == sid:
+            return None
+    elif st == COUPON_SCOPE_PRODUCT:
+        if plan and plan["product_id"] and int(plan["product_id"]) == sid:
+            return None
+    elif st == COUPON_SCOPE_CATEGORY:
+        if plan and plan["product_category_id"] and int(plan["product_category_id"]) == sid:
+            return None
+    return (
+        f"این کد فقط برای {_coupon_scope_title(c, st, sid)} است "
+        "و برای این سفارش قابل استفاده نیست."
+    )
 
 
 def coupon_expired(cp) -> bool:
@@ -4507,6 +4660,8 @@ def bulk_create_coupons(
     expires_at: str = "",
     min_amount: int = 0,
     max_discount: int = 0,
+    scope_type: str = COUPON_SCOPE_ALL,
+    scope_id: int = 0,
 ) -> tuple[bool, Any]:
     """Create several random coupon codes in one transaction.
 
@@ -4533,6 +4688,11 @@ def bulk_create_coupons(
     rule_error = _coupon_rule_error(kind, value, max_uses)
     if rule_error:
         return False, rule_error
+    scope_type, scope_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
+    if scope_error:
+        return False, scope_error
+    if kind == KIND_WALLET and scope_type != COUPON_SCOPE_ALL:
+        return False, "کد هدیه نقدی محدوده محصول ندارد؛ محدوده را عمومی بگذار."
 
     codes: list[str] = []
     seen: set[str] = set()
@@ -4552,10 +4712,10 @@ def bulk_create_coupons(
                 try:
                     c.execute(
                         "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
-                        "created_at,expires_at,min_amount,max_discount) "
-                        "VALUES(?,?,?,?,0,1,?,?,?,?)",
+                        "created_at,expires_at,min_amount,max_discount,scope_type,scope_id) "
+                        "VALUES(?,?,?,?,0,1,?,?,?,?,?,?)",
                         (candidate, kind, value, max_uses, now(), expires_at or None,
-                         min_amount, max_discount),
+                         min_amount, max_discount, scope_type, scope_id),
                     )
                 except INTEGRITY_ERRORS:
                     continue
@@ -4578,6 +4738,8 @@ def create_coupon(
     min_amount: int = 0,
     max_discount: int = 0,
     owner_user_id: int = 0,
+    scope_type: str = COUPON_SCOPE_ALL,
+    scope_id: int = 0,
 ) -> tuple[bool, str]:
     """Create a coupon/bonus code with the limits its kind actually needs.
 
@@ -4598,15 +4760,22 @@ def create_coupon(
     rule_error = _coupon_rule_error(kind, value, max_uses)
     if rule_error:
         return False, rule_error
+    scope_type, scope_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
+    if scope_error:
+        return False, scope_error
+    if kind == KIND_WALLET and scope_type != COUPON_SCOPE_ALL:
+        return False, "کد هدیه نقدی محدوده محصول ندارد؛ محدوده را عمومی بگذار."
 
     try:
         with db() as c:
             c.execute(
                 "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
-                "created_at,expires_at,min_amount,max_discount,owner_user_id) "
-                "VALUES(?,?,?,?,0,1,?,?,?,?,?)",
+                "created_at,expires_at,min_amount,max_discount,owner_user_id,"
+                "scope_type,scope_id) "
+                "VALUES(?,?,?,?,0,1,?,?,?,?,?,?,?)",
                 (code, kind, value, max_uses, now(), expires_at or None,
-                 min_amount, max_discount, int(owner_user_id) or None),
+                 min_amount, max_discount, int(owner_user_id) or None,
+                 scope_type, scope_id),
             )
     except INTEGRITY_ERRORS:
         return False, "این کد قبلاً ساخته شده است."
@@ -4769,6 +4938,11 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
         if rr and rr["used_at"]:
             c.rollback()
             return False, "این کد جایزه قبلاً استفاده شده."
+
+        scope_error = _coupon_scope_error(c, cp, order)
+        if scope_error:
+            c.rollback()
+            return False, scope_error
 
         if cp["max_uses"] > 0 and cp["used_count"] >= cp["max_uses"]:
             c.rollback()

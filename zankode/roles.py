@@ -94,7 +94,11 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:stockdelone:", "a:stockadd:", "a:stockclear:",
         "a:teststock", "a:testlist:", "a:testitem:", "a:testdelone:",
     ),
-    CAP_COUPONS: ("a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:cbadd", "a:coupon:", "a:ctoggle:", "a:cdel:"),
+    CAP_COUPONS: (
+        "a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:cbadd", "a:coupon:",
+        "a:ctoggle:", "a:cdel:", "a:cscope:", "a:cscopeprod:", "a:cscopecat:",
+        "a:cscopeplan:",
+    ),
     CAP_BROADCAST: (
         "a:broadcast", "a:bcsend", "a:bctest", "a:bccancel", "a:bcstop:",
         "a:target", "a:targetplans", "a:targetseg:",
