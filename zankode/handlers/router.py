@@ -12,6 +12,7 @@ from .user import user_callback
 from .admin import admin_callback
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    CORRELATION_ID.set(f"cb{getattr(update, 'update_id', '-')}")
     q = update.callback_query
     if not q:
         return

@@ -21,12 +21,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # user always has exactly one referrer.
     invited_by = False
     referrer_id: Optional[int] = None
+    promo = None
     if not was_known and context.args:
         arg = context.args[0].strip()
         if arg.startswith("ref_"):
             referrer_id = to_int(arg[4:])
             if referrer_id is not None:
                 invited_by = register_referral(u.id, referrer_id)
+    if context.args and setting_on("campaign_enabled"):
+        arg0 = context.args[0].strip()
+        if arg0.startswith("camp_") or arg0.startswith("promo_"):
+            code = arg0.split("_", 1)[1]
+            try:
+                from ..features.campaigns import visit_campaign
+                promo = visit_campaign(u.id, code)
+            except Exception:
+                log.warning("campaign visit failed code=%s", code, exc_info=True)
 
     if not await access_ok(update):
         return
@@ -45,6 +55,28 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
         reply_markup=main_kb(u.id),
     )
+
+    if promo:
+        extra = ""
+        if promo.get("coupon_code"):
+            extra = (
+                f"\n\n🎟 کد تخفیف اختصاصی شما: <code>{esc(promo['coupon_code'])}</code>"
+                "\nیک‌بار مصرف • تا ۷ روز"
+            )
+        try:
+            await update.effective_message.reply_text(
+                premium_html(
+                    "🎯 <b>کمپین فروشگاه</b>\n\n"
+                    + (f"{esc(promo['title'])}\n" if promo.get("title") else "")
+                    + "کمپین روی حساب شما ثبت شد." + extra
+                ),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🛍 خرید سرویس", callback_data="u:plans", style="primary")
+                ]]),
+            )
+        except TelegramError:
+            pass
 
     if invited_by:
         cfg = referral_settings()

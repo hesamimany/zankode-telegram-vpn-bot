@@ -286,42 +286,52 @@ def _csv_safe(value):
 def _csv_row(writer, values):
     writer.writerow([_csv_safe(v) for v in values])
 
+def _write_csv_file(kind: str) -> str:
+    """Build the export next to the OS tempdir (blocking; run in a thread)."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", suffix=f"_{kind}.csv", delete=False) as f:
+        tmp = f.name
+        w = csv.writer(f)
+        with db() as c:
+            if kind=="users":
+                w.writerow(["user_id","username","full_name","wallet_balance","created_at","last_seen"])
+                for r in c.execute("SELECT user_id,username,full_name,wallet_balance,created_at,last_seen FROM users ORDER BY user_id"):
+                    _csv_row(w, list(r))
+            elif kind=="orders":
+                w.writerow(["id","user_id","username","full_name","plan","base","discount","final","status","purchased_at","expires_at","completed_at","is_gift"])
+                for r in c.execute(
+                    "SELECT o.id,o.user_id,u.username,u.full_name,o.plan_title,o.base_amount,"
+                    "o.discount_amount,o.final_amount,o.status,o.purchased_at,o.expires_at,"
+                    "o.completed_at,o.is_gift FROM orders o JOIN users u ON u.user_id=o.user_id "
+                    "ORDER BY o.id"
+                ):
+                    _csv_row(w, list(r))
+            elif kind=="deliveries":
+                w.writerow(["order_id","user_id","plan","config","completed_at"])
+                for r in c.execute("SELECT id,user_id,plan_title,delivered_config,completed_at FROM orders WHERE delivered_config IS NOT NULL ORDER BY id"):
+                    _csv_row(w, list(r))
+            elif kind=="inventory":
+                w.writerow(["id","plan_id","config","status","order_id","created_at","used_at"])
+                for r in c.execute("SELECT id,plan_id,config_text,status,order_id,created_at,used_at FROM inventory ORDER BY id"):
+                    _csv_row(w, list(r))
+            elif kind=="wallet":
+                w.writerow(["id","user_id","amount","type","reference_type","reference_id","note","created_at"])
+                for r in c.execute("SELECT id,user_id,amount,tx_type,reference_type,reference_id,note,created_at FROM wallet_transactions ORDER BY id"):
+                    _csv_row(w, list(r))
+            else:
+                w.writerow(["unsupported"])
+    return tmp
+
+
 async def export_csv(context, kind: str, actor: Optional[int] = None):
     tmp = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", suffix=f"_{kind}.csv", delete=False) as f:
-            tmp=f.name
-            w=csv.writer(f)
-            with db() as c:
-                if kind=="users":
-                    w.writerow(["user_id","username","full_name","wallet_balance","created_at","last_seen"])
-                    for r in c.execute("SELECT user_id,username,full_name,wallet_balance,created_at,last_seen FROM users ORDER BY user_id"):
-                        _csv_row(w, list(r))
-                elif kind=="orders":
-                    w.writerow(["id","user_id","username","full_name","plan","base","discount","final","status","purchased_at","expires_at","completed_at","is_gift"])
-                    for r in c.execute(
-                        "SELECT o.id,o.user_id,u.username,u.full_name,o.plan_title,o.base_amount,"
-                        "o.discount_amount,o.final_amount,o.status,o.purchased_at,o.expires_at,"
-                        "o.completed_at,o.is_gift FROM orders o JOIN users u ON u.user_id=o.user_id "
-                        "ORDER BY o.id"
-                    ):
-                        _csv_row(w, list(r))
-                elif kind=="deliveries":
-                    w.writerow(["order_id","user_id","plan","config","completed_at"])
-                    for r in c.execute("SELECT id,user_id,plan_title,delivered_config,completed_at FROM orders WHERE delivered_config IS NOT NULL ORDER BY id"):
-                        _csv_row(w, list(r))
-                elif kind=="inventory":
-                    w.writerow(["id","plan_id","config","status","order_id","created_at","used_at"])
-                    for r in c.execute("SELECT id,plan_id,config_text,status,order_id,created_at,used_at FROM inventory ORDER BY id"):
-                        _csv_row(w, list(r))
-                elif kind=="wallet":
-                    w.writerow(["id","user_id","amount","type","reference_type","reference_id","note","created_at"])
-                    for r in c.execute("SELECT id,user_id,amount,tx_type,reference_type,reference_id,note,created_at FROM wallet_transactions ORDER BY id"):
-                        _csv_row(w, list(r))
-                else:
-                    w.writerow(["unsupported"])
-        with open(tmp,"rb") as fh:
-            await context.bot.send_document(actor or ADMIN_USER_ID, fh, filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv", protect_content=PROTECT_CONTENT)
+        tmp = await run_in_thread(_write_csv_file, kind)
+        with open(tmp, "rb") as fh:
+            await context.bot.send_document(
+                actor or ADMIN_USER_ID, fh,
+                filename=f"zankode_{kind}_{iran_now().strftime('%Y%m%d_%H%M')}.csv",
+                protect_content=PROTECT_CONTENT,
+            )
         audit(actor, "csv_export", kind)
     finally:
         if tmp:
@@ -1773,6 +1783,10 @@ async def render_tickets(q, page: int, status: str = "open", category: Optional[
         InlineKeyboardButton("🗄 بسته" + (" ✅" if status == "closed" else ""), callback_data="a:tclosed:0"),
     ])
     rows.append([InlineKeyboardButton("🔍 جستجوی تیکت", callback_data="a:tsearch")])
+    rows.append([
+        InlineKeyboardButton("📊 کیفیت پشتیبانی", callback_data="a:supportq"),
+        InlineKeyboardButton("⚡ پاسخ‌های آماده", callback_data="a:tquick"),
+    ])
     if status == "open":
         chips = [InlineKeyboardButton(
             "همه" + (" ✅" if not category else ""),
@@ -1952,6 +1966,10 @@ async def render_settings(q):
             [InlineKeyboardButton("📣 عضویت اجباری", callback_data="a:fj")],
             [InlineKeyboardButton("🧪 اکانت تست", callback_data="a:test")],
             [InlineKeyboardButton("🎁 برنامه دعوت دوستان", callback_data="a:referral")],
+            [InlineKeyboardButton("⏳ چرخه سرویس و حجم", callback_data="a:lifeset")],
+            [InlineKeyboardButton("⭐ باشگاه امتیاز", callback_data="a:loyalty")],
+            [InlineKeyboardButton("💾 بکاپ زمان‌بندی‌شده", callback_data="a:backupset")],
+            [InlineKeyboardButton("🌐 پورتال کانفیگ", callback_data="a:portalset")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 موجودی کانفیگ تست", callback_data="a:teststock")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
@@ -2393,4 +2411,3 @@ async def render_chain_addresses(
         [InlineKeyboardButton("🏦 برداشت‌ها", callback_data="a:paywithdraw")],
     ]
     await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
-

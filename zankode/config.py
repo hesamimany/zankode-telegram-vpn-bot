@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 import csv
 import html
+import contextvars
+import json
 import logging
 import os
 import re
@@ -119,6 +121,36 @@ DEFAULTS = {
     "ticket_nudge_days": "3",
     "ticket_autoclose_days": "7",
     "ticket_quick_replies": "",
+    # Service lifecycle: expiry reminder thresholds (days before expiry),
+    # auto-renew window and traffic alerts/quota add-ons.
+    "expiry_reminder_days": "7,3,1",
+    "auto_renew_enabled": "1",
+    "auto_renew_hours": "24",
+    "usage_alert_percent": "80",
+    "quota_addon_price_per_gb": "20000",
+    "quota_addon_options": "1,2,5",
+    # Loyalty/cashback: points per 1,000 Toman of a completed order, point
+    # value when redeeming to wallet, and the tier thresholds.
+    "loyalty_enabled": "0",
+    "loyalty_points_per_1000": "1",
+    "loyalty_point_toman": "100",
+    "loyalty_min_redeem": "100",
+    "loyalty_tier_silver": "500",
+    "loyalty_tier_gold": "2000",
+    # Campaign promo deep links (auto coupon codes).
+    "campaign_enabled": "1",
+    # Scheduled encrypted backups.
+    "backup_schedule_hours": "24",
+    "backup_retention": "7",
+    "backup_encrypt": "0",
+    "backup_last_run": "",
+    # Portable config portal (signed, expiring links).
+    "portal_base_url": "",
+    "portal_token_ttl_hours": "24",
+    "system_status_heartbeat": "",
+    # UI language catalog (see zankode/i18n.py). Additional locales can be
+    # added without touching handlers.
+    "ui_language": "fa",
 }
 
 # ======================== User-facing Premium UI ========================
@@ -521,8 +553,24 @@ STATUS = {
     CANCELLED: "🚫 لغو شده",
 }
 
+# Correlation id for logs: each handled update sets it, so every line emitted
+# while processing that callback/message can be grepped together.
+CORRELATION_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "zk_correlation_id", default="-"
+)
+
+
+class _CorrelationFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            record.corr = CORRELATION_ID.get()
+        except Exception:
+            record.corr = "-"
+        return True
+
+
 logging.basicConfig(
-    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    format="%(asctime)s | %(levelname)s | [%(corr)s] | %(name)s | %(message)s",
     level=logging.INFO,
 )
 
@@ -554,6 +602,7 @@ class _SecretRedactionFilter(logging.Filter):
 
 for _handler in logging.getLogger().handlers:
     _handler.addFilter(_SecretRedactionFilter())
+    _handler.addFilter(_CorrelationFilter())
 
 log = logging.getLogger("zankode-vpn")
 

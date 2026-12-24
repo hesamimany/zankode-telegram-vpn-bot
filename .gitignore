@@ -13,6 +13,8 @@ config_shop.db-*
 *.sqlite3
 *.sqlite3-*
 bot.log
+.zankode_heartbeat.json
+backups/
 *.log
 backup_*.db
 *.csv

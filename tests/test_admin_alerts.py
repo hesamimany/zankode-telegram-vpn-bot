@@ -214,6 +214,17 @@ class AdminAlertTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.unresolved_admin_alerts("ticket", tid), [])
         edits = [e for e in self.bot.edits]
         self.assertTrue(edits)
+        # The other admin's resolution note names the actor once, plus enough
+        # context to know which ticket was answered and what it said.
+        notes = [text for chat, text, _ in self.bot.sent if chat == 902]
+        self.assertEqual(len(notes), 1)
+        note = notes[0]
+        self.assertEqual(note.count("👤"), 1, note)
+        self.assertIn("Admin 901", note)
+        self.assertIn("Buyer", note)
+        self.assertIn("501", note)
+        self.assertIn("answer", note)
+        self.assertNotIn("👤 Admin 901 • \n", note)
 
 
 if __name__ == "__main__":

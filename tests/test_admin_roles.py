@@ -59,10 +59,8 @@ class CapabilityMapTests(unittest.TestCase):
 
     def _callback_literals(self):
         base = Path(roles.__file__).with_name("handlers")
-        files = [
-            base / "admin.py", base / "admin_views.py", base / "messages.py",
-            base.parent / "ui.py",
-        ]
+        files = sorted(base.glob("*.py"))
+        files.append(base.parent / "ui.py")
         found = set()
         for src in files:
             text = src.read_text(encoding="utf-8")

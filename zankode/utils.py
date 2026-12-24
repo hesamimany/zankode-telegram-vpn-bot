@@ -2,6 +2,7 @@
 """Date/time, formatting, validation, and small utility helpers."""
 
 from .config import *
+import asyncio
 
 def iran_now() -> datetime:
     return datetime.now(IRAN_TZ)
@@ -349,3 +350,13 @@ def human_bytes(value: int) -> str:
             return f"{size:.2f} {unit}"
         size /= 1024
     return f"{size:.2f} PB"
+
+
+async def run_in_thread(fn, *args, **kwargs):
+    """Run a blocking call (SQLite/Postgres query, report, file build) off the event loop.
+
+    Storage helpers are synchronous; calling them straight from a handler blocks
+    Telegram update processing for the whole query. Heavy operations route
+    through this helper instead.
+    """
+    return await asyncio.to_thread(fn, *args, **kwargs)

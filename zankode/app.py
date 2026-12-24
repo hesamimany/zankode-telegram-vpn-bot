@@ -119,6 +119,14 @@ async def post_init(app: Application):
         cfg.ANIMATED_CUSTOM_EMOJI_IDS.clear()
         cfg.PREMIUM_EMOJI_POOL.clear()
 
+    # Record the boot time for the status screen; heartbeat comes from the loop.
+    try:
+        from .storage import set_setting
+        from .utils import now as _now
+        set_setting("bot_started_at", _now())
+    except Exception:
+        pass
+
     # Maintenance must start even if an optional Telegram startup call fails.
     if "operations_task" not in app.bot_data:
         app.bot_data["operations_task"] = asyncio.create_task(operations_watch_loop(app), name="operations-watch")
@@ -137,6 +145,15 @@ async def post_init(app: Application):
                 "crypto payments are enabled in the panel but no chain is ready "
                 "(missing xpub in .env); buyers will not be offered crypto"
             )
+    # Optional config portal HTTP server (PORTAL_ENABLED=1 or portal_base_url).
+    try:
+        from .features.portal import maybe_start_portal_server
+        portal_base = maybe_start_portal_server()
+        if portal_base:
+            log.info("config portal ready at %s", portal_base)
+    except Exception:
+        log.warning("config portal did not start", exc_info=True)
+
     # Re-renders admins' opted-in live dashboards; no-ops when none are live.
     if "dashboard_task" not in app.bot_data:
         app.bot_data["dashboard_task"] = asyncio.create_task(
@@ -168,6 +185,11 @@ async def _stop_operations_task(app: Application):
 async def post_stop(app: Application):
     # Stop our raw maintenance task before the Bot request layer is shut down.
     await _stop_operations_task(app)
+    try:
+        from .features.portal import stop_portal_server
+        stop_portal_server()
+    except Exception:
+        pass
 
 
 async def post_shutdown(app: Application):

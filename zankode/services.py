@@ -9,7 +9,7 @@ from .db import DATABASE_ERRORS
 from .storage import *
 from .roles import CAP_RECEIPTS, CAP_STOCK, CAP_TICKETS, CAP_WALLETS, can_see
 from .notify import admin_actor_label, bot_of, notify_admins, notify_admins_photo
-from .notify import resolve_admin_alerts, stale_alert_text
+from .notify import resolution_detail, resolve_admin_alerts, stale_alert_text
 from .ui import *
 from .xui import XUIClient, XUIError, bytes_from_gb
 from .forcejoin import force_join_enabled, is_member, require_join
@@ -69,6 +69,31 @@ async def notify_referral_qualified(
         if not row:
             return
         order_id = int(row["id"])
+
+    # Loyalty points are awarded for every delivered order, independent of
+    # whether a referral is attached.
+    try:
+        from .features.loyalty import award_order_points
+        loyalty_oid = int(order_id)
+        points = award_order_points(loyalty_oid)
+        if points > 0:
+            try:
+                await context.bot.send_message(
+                    referred_uid,
+                    premium_html(
+                        f"⭐ <b>{points} امتیاز باشگاه گرفتی!</b>\n\n"
+                        f"🧾 بابت سفارش #{loyalty_oid}\n"
+                        "از بخش «باشگاه امتیازها» در کیف پول امتیازها را به اعتبار تبدیل کن."
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup([[
+                        user_menu_button("wallet", "⭐ باشگاه امتیازها", callback_data="u:loyalty", style="success")
+                    ]]),
+                )
+            except TelegramError:
+                pass
+    except Exception:
+        log.warning("loyalty award failed order=%s", order_id, exc_info=True)
 
     reward = apply_referral_wallet_rewards(int(order_id))
     if not reward:
@@ -196,12 +221,21 @@ async def check_low_stock(bot, pid: int):
         )
 
 async def process_expiry_notifications(bot):
+    """Expiry reminders (configurable thresholds, e.g. 7/3/1 days) and expiry notice.
+
+    Each threshold is sent once per service; `expiry_remind_stage` stores the
+    stages already sent so a restart never repeats a reminder. A renewable
+    service gets a one-tap renewal button, plus a fast wallet renewal when the
+    balance already covers the plan.
+    """
+    from .settings_schema import setting_csv_ints, setting_int, setting_bool
     n = iran_now()
-    warning_end = n + timedelta(days=EXPIRY_WARNING_DAYS)
+    thresholds = sorted({int(d) for d in setting_csv_ints("expiry_reminder_days", "7,3,1") if int(d) > 0}, reverse=True)
     with db() as c:
         rows = c.execute(
             "SELECT * FROM orders WHERE status=? AND id=COALESCE(service_root_order_id,id) "
-            "AND expires_at IS NOT NULL AND (expiry_warned_at IS NULL OR expired_notified_at IS NULL)",
+            "AND expires_at IS NOT NULL AND (expired_notified_at IS NULL OR "
+            "expiry_remind_stage NOT IN ('expired','done'))",
             (COMPLETED,)
         ).fetchall()
     for o in rows:
@@ -213,7 +247,24 @@ async def process_expiry_notifications(bot):
         if gift and gift["status"] == "redeemed" and gift["recipient_user_id"]:
             target_uid = int(gift["recipient_user_id"])
         renewable = bool(not int(o["is_gift"] or 0) and order_allows_renew(o))
+        plan = get_plan(int(o["plan_id"])) if o["plan_id"] else None
+        can_fast = bool(
+            renewable and plan and plan["is_active"]
+            and wallet_balance(target_uid) >= int(plan["price"])
+            and not pending_renewal(target_uid, int(o["id"]))
+        )
+        renew_rows = []
+        if renewable:
+            renew_rows.append([InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")])
+            if can_fast:
+                renew_rows.append([InlineKeyboardButton("⚡ تمدید فوری با کیف پول", callback_data=f"u:renewfast:{o['id']}")])
         if exp <= n and not o["expired_notified_at"]:
+            kb = InlineKeyboardMarkup(
+                renew_rows + [[InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
+                if renewable else
+                [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
+                 [InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
+            )
             try:
                 await bot.send_message(
                     target_uid,
@@ -223,44 +274,52 @@ async def process_expiry_notifications(bot):
                         "برای ادامه سرویس، تمدید سریع را بزن."
                     ),
                     parse_mode="HTML",
-                    reply_markup=InlineKeyboardMarkup(
-                        [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
-                         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
-                        if not renewable else
-                        [[InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")],
-                         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
-                    )
+                    reply_markup=kb,
                 )
             except TelegramError:
                 log.warning("expiry notification failed order=%s user=%s", o["id"], target_uid)
             else:
                 with db() as c:
-                    c.execute("UPDATE orders SET expired_notified_at=? WHERE id=?", (now(), o["id"]))
-            continue
-        if n < exp <= warning_end and not o["expiry_warned_at"]:
-            days = max(1, int(((exp - n).total_seconds() + 86399) // 86400))
-            try:
-                await bot.send_message(
-                    target_uid,
-                    premium_html(
-                        f"⏳ <b>اعتبار سرویس شما رو به اتمامه</b>\n\n"
-                        f"💎 {esc(o['plan_title'])}\n📅 پایان: <b>{jalali_date(exp)}</b>\n"
-                        f"⏱ حدود <b>{days} روز</b> باقی مونده."
-                    ),
-                    parse_mode="HTML",
-                    reply_markup=InlineKeyboardMarkup(
-                        [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
-                         [InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
-                        if not renewable else
-                        [[InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")],
-                         [InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
+                    c.execute(
+                        "UPDATE orders SET expired_notified_at=?,expiry_remind_stage='expired' WHERE id=?",
+                        (now(), o["id"]),
                     )
+            continue
+        if not (n < exp):
+            continue
+        days_left = max(1, int(((exp - n).total_seconds() + 86399) // 86400))
+        sent = {part.strip() for part in str(o["expiry_remind_stage"] or "").split(",") if part.strip()}
+        applicable = [d for d in thresholds if days_left <= d]
+        if not applicable:
+            continue
+        stage = min(applicable)
+        if str(stage) in sent:
+            continue
+        try:
+            await bot.send_message(
+                target_uid,
+                premium_html(
+                    f"⏳ <b>اعتبار سرویس شما رو به اتمامه</b>\n\n"
+                    f"💎 {esc(o['plan_title'])}\n📅 پایان: <b>{jalali_date(exp)}</b>\n"
+                    f"⏱ حدود <b>{days_left} روز</b> باقی مونده."
+                ),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(
+                    renew_rows + [[InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
+                    if renewable else
+                    [[InlineKeyboardButton("🛒 خرید سرویس", callback_data="u:plans")],
+                     [InlineKeyboardButton("💎 سرویس‌های من", callback_data="u:services")]]
+                ),
+            )
+        except TelegramError:
+            log.warning("expiry warning failed order=%s user=%s", o["id"], target_uid)
+        else:
+            sent.add(str(stage))
+            with db() as c:
+                c.execute(
+                    "UPDATE orders SET expiry_warned_at=?,expiry_remind_stage=? WHERE id=?",
+                    (now(), ",".join(sorted(sent)), o["id"]),
                 )
-            except TelegramError:
-                log.warning("expiry warning failed order=%s user=%s", o["id"], target_uid)
-            else:
-                with db() as c:
-                    c.execute("UPDATE orders SET expiry_warned_at=? WHERE id=?", (now(), o["id"]))
 
 async def process_old_unpaid_orders(bot):
     for row in cancel_old_unpaid_orders():
@@ -361,148 +420,34 @@ async def retry_staged_deliveries(app: Application):
             log.exception("staged delivery retry failed order=%s", row["id"])
 
 
-async def send_ticket_reply(
-    context,
-    tid: int,
-    *,
-    actor: Optional[int] = None,
-    text: str = "",
-    kind: str = "text",
-    file_id: str = "",
-    copy_from: Optional[tuple[int, int]] = None,
-) -> bool:
-    """Deliver one support answer and persist it on the ticket.
-
-    The message is sent before it is stored: a ticket must never claim an answer
-    the user did not receive. Media answers are copied, so an admin replying
-    with a screenshot does not have to upload it a second time.
-    """
-    t = get_ticket(tid)
-    if not t or str(t["status"]) != "open":
-        return False
-    if not copy_from and not str(text or "").strip():
-        return False
-    bot = bot_of(context)
-    uid = int(t["user_id"])
-    try:
-        await bot.send_message(
-            uid, f"💬 <b>پاسخ پشتیبانی • تیکت #{tid}</b>", parse_mode="HTML"
-        )
-        if copy_from:
-            await bot.copy_message(
-                chat_id=uid, from_chat_id=copy_from[0], message_id=copy_from[1]
-            )
-        else:
-            # Plain text: an admin typing "<" or "&" must not break the message.
-            await bot.send_message(uid, text)
-        await bot.send_message(
-            uid, "برای ادامه گفتگو یکی از گزینه‌های زیر 👇", reply_markup=ticket_reply_kb(tid)
-        )
-    except TelegramError:
-        return False
-    add_ticket_message(
-        tid, sender_id=actor, direction="out", kind=kind, body=text, file_id=file_id
-    )
-    mark_ticket_seen(tid, "admin")
-    # Whoever answers takes the ticket: the header then names one owner instead
-    # of everyone assuming somebody else is on it.
-    if actor and not int(t["assigned_to"] or 0):
-        assign_ticket(tid, int(actor))
-    await resolve_admin_alerts(
-        context, "ticket", tid,
-        actor=actor,
-        verdict=f"تیکت #{tid} پاسخ داده شد",
-        extra=f"👤 {admin_actor_label(actor)}",
-    )
-    return True
-
-
-async def process_ticket_sla(bot) -> None:
-    """Escalate unanswered tickets, nudge quiet ones and close abandoned ones.
-
-    Called from the operations loop. Each ticket is touched once per state so a
-    backlog produces one alert per ticket, not one every loop.
-    """
-    try:
-        sla = to_int(setting("ticket_sla_minutes", "30"))
-        if sla and sla > 0:
-            for t in tickets_to_escalate(sla):
-                tid = int(t["id"])
-                await notify_admins(
-                    bot,
-                    CAP_TICKETS,
-                    f"⏰ <b>تیکت بدون پاسخ #{tid}</b>\n"
-                    f"👤 {esc(t['full_name'])}\n"
-                    f"🏷 {ticket_category_text(t)} • ⚡ {ticket_priority_text(t)}\n"
-                    f"🕒 ثبت: {esc(t['created_at'])}\n\n"
-                    f"بیش از {sla} دقیقه بدون پاسخ مانده است.",
-                    reply_markup=ticket_admin_notify_kb(tid),
-                )
-                mark_ticket_escalated(tid)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("ticket SLA escalation failed")
-
-    try:
-        days = to_int(setting("ticket_nudge_days", "3"))
-        if days and days > 0:
-            for t in tickets_to_nudge(days):
-                tid = int(t["id"])
-                try:
-                    await bot.send_message(
-                        int(t["user_id"]),
-                        premium_html(
-                            f"👋 <b>تیکت #{tid} هنوز باز است</b>\n\n"
-                            "اگر مشکل باقی مانده پیام بدهید تا ادامه بدهیم؛ "
-                            "اگر حل شده، تیکت را ببندید."
-                        ),
-                        parse_mode="HTML",
-                        reply_markup=InlineKeyboardMarkup([[
-                            InlineKeyboardButton("✍️ ادامه گفتگو", callback_data=f"u:tsend:{tid}"),
-                            InlineKeyboardButton("✅ بستن", callback_data=f"u:tclose:{tid}"),
-                        ]]),
-                    )
-                except TelegramError:
-                    pass
-                mark_ticket_nudged(tid)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("ticket idle nudge failed")
-
-    try:
-        days = to_int(setting("ticket_autoclose_days", "7"))
-        if days and days > 0:
-            for t in tickets_to_autoclose(days):
-                tid = int(t["id"])
-                if not close_ticket(tid, 0, reason=f"بسته‌شده خودکار پس از {days} روز"):
-                    continue
-                try:
-                    await bot.send_message(
-                        int(t["user_id"]),
-                        premium_html(
-                            f"⌛️ <b>تیکت #{tid} بسته شد</b>\n\n"
-                            f"پس از {days} روز فعالیتی ثبت نشد. اگر موضوعی باقی مانده "
-                            "می‌توانید بازش کنید یا امتیازتان را ثبت کنید."
-                        ),
-                        parse_mode="HTML",
-                        reply_markup=ticket_csat_kb(tid),
-                    )
-                except TelegramError:
-                    pass
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        log.exception("ticket auto-close failed")
-
-
 async def operations_watch_loop(app: Application):
     while True:
         try:
+            # Heartbeat + scheduled backup run first: even if one later job
+            # raises, the container is known alive and the backup window met.
+            try:
+                from .features.observability import record_heartbeat
+                record_heartbeat({"task": "operations"})
+            except Exception:
+                log.warning("heartbeat failed", exc_info=True)
+            try:
+                from .features.backup import maybe_run_scheduled_backup
+                await maybe_run_scheduled_backup(app.bot)
+            except Exception:
+                log.warning("scheduled backup pass failed", exc_info=True)
             trim_bot_log_if_needed()
             await retry_staged_deliveries(app)
+            try:
+                from .features.auto_renew import process_auto_renewals
+                await process_auto_renewals(app.bot)
+            except Exception:
+                log.warning("auto-renew pass failed", exc_info=True)
             await process_expiry_notifications(app.bot)
+            try:
+                from .features.usage import process_usage_alerts
+                await process_usage_alerts(app.bot)
+            except Exception:
+                log.warning("usage alert pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)
@@ -512,12 +457,13 @@ async def operations_watch_loop(app: Application):
             n = iran_now()
             today_key = n.strftime("%Y-%m-%d")
             if n.hour >= 23 and setting("last_daily_report") != today_key:
+                daily_text = await run_in_thread(today_report_text)
                 await app.bot.send_message(
-                    ADMIN_USER_ID, premium_html(today_report_text()), parse_mode="HTML"
+                    ADMIN_USER_ID, premium_html(daily_text), parse_mode="HTML"
                 )
                 set_setting("last_daily_report", today_key)
 
-            month_text, prev_key = month_report_text(current=False)
+            month_text, prev_key = await run_in_thread(month_report_text, current=False)
             jy, jm, jd = gregorian_to_jalali(n.year, n.month, n.day)
             if jd == 1 and n.hour >= 9 and setting("last_monthly_report") != prev_key:
                 await app.bot.send_message(
@@ -566,7 +512,7 @@ async def dashboard_watch_loop(app: Application):
                     await app.bot.edit_message_text(
                         chat_id=int(ref["chat_id"]),
                         message_id=int(ref["message_id"]),
-                        text=premium_html(admin_stats_text()),
+                        text=premium_html(await run_in_thread(admin_stats_text)),
                         parse_mode="HTML",
                         reply_markup=admin_stats_kb(int(uid), live=True),
                     )
@@ -1016,7 +962,7 @@ async def sync_xui_order_status(oid: int):
             remote_dt = datetime.fromtimestamp(status.expiry_ms / 1000, tz=timezone.utc).astimezone(IRAN_TZ)
             with db() as c:
                 c.execute(
-                    "UPDATE orders SET expires_at=?,expiry_warned_at=NULL,expired_notified_at=NULL,updated_at=? WHERE id=?",
+                    "UPDATE orders SET expires_at=?,expiry_warned_at=NULL,expired_notified_at=NULL,expiry_remind_stage='',updated_at=? WHERE id=?",
                     (db_dt(remote_dt), now(), root_id),
                 )
         except Exception:
@@ -1426,103 +1372,6 @@ async def send_receipt_admin(context, oid: int):
     except TelegramError:
         log.exception("send receipt admin failed")
 
-async def backup_db(context, actor: Optional[int] = None):
-    tmp_path = None
-    try:
-        if is_postgres():
-            tmp_path, filename = _dump_postgres_backup()
-        else:
-            with tempfile.NamedTemporaryFile(
-                    prefix="shop_", suffix=".sqlite3", delete=False) as f:
-                tmp_path = f.name
-            s = sqlite3.connect(DB_PATH)
-            t = sqlite3.connect(tmp_path)
-            try:
-                s.backup(t)
-            finally:
-                s.close()
-                t.close()
-            filename = f"shop_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
-
-        with open(tmp_path, "rb") as f:
-            await context.bot.send_document(
-                ADMIN_USER_ID, f,
-                filename=filename,
-                caption="💾 بکاپ دیتابیس",
-                protect_content=PROTECT_CONTENT,
-            )
-        audit(actor, "backup")
-    except Exception:
-        log.exception("backup failed")
-        await context.bot.send_message(ADMIN_USER_ID, "❌ بکاپ ناموفق بود.")
-    finally:
-        if tmp_path:
-            try: os.remove(tmp_path)
-            except OSError: pass
-
-
-def _dump_postgres_backup() -> tuple[str, str]:
-    """Dump every table to a zip of CSVs (restore with psql \\copy).
-
-    PostgreSQL has no equivalent of sqlite3's backup API and pg_dump is not
-    guaranteed to exist in this image, so the tables are streamed out with
-    COPY. The archive keeps the table names, which is what a restore needs.
-    """
-    import zipfile
-
-    from .db import connect as _connect
-
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fd, path = tempfile.mkstemp(prefix="shop_", suffix=".zip")
-    os.close(fd)
-
-    conn = _connect(DB_PATH)
-    try:
-        tables = conn.table_names()
-        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
-            for table in tables:
-                rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-                # Always write the header, even with no rows: a backup that
-                # silently omits empty tables is misleading on restore.
-                cols = (list(rows[0].keys()) if rows
-                        else list(conn.table_columns(table).keys()))
-                if not cols:
-                    continue
-                lines = [",".join(cols)]
-                for r in rows:
-                    lines.append(",".join(
-                        "" if r[c] is None else str(r[c]).replace(",", "\\,")
-                        for c in cols))
-                zf.writestr(f"{table}.csv", "\n".join(lines))
-            # The crypto ledger is its own database on the same server. A backup
-            # that skipped it would drop every invoice and address lease, and the
-            # bot cannot rebuild either from the chain.
-            try:
-                ledger = crypto_pay.ledger_snapshot()
-            except Exception as exc:          # ledger down must not hide the rest
-                log.exception("could not include the crypto ledger in the backup")
-                zf.writestr(
-                    "payments/ERROR.txt",
-                    "the crypto ledger was NOT included in this backup: "
-                    f"{type(exc).__name__}\nsee the bot log for the reason; "
-                    "this archive is therefore incomplete\n",
-                )
-                ledger = []
-            for table, cols, rows in ledger:
-                lines = [",".join(cols)]
-                for r in rows:
-                    lines.append(",".join(
-                        "" if v is None else str(v).replace(",", "\\,") for v in r))
-                zf.writestr(f"payments/{table}.csv", "\n".join(lines))
-            zf.writestr(
-                "README.txt",
-                "Zankode PostgreSQL backup\n"
-                f"created: {stamp}\n"
-                "restore: psql \\copy <table> FROM '<table>.csv' CSV HEADER\n"
-                "         (the payments/ folder restores into the crypto ledger "
-                "database, 'payments' by default)\n",
-            )
-    finally:
-        conn.close()
-    return path, f"shop_backup_{stamp}.zip"
-
+# Extracted modules re-exported so `from .services import *` keeps its surface.
+from .features.ticket_service import send_ticket_reply, process_ticket_sla  # noqa: E402,F401
+from .features.backup_service import backup_db, _build_backup_file, _dump_postgres_backup  # noqa: E402,F401

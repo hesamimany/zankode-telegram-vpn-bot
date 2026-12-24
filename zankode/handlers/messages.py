@@ -38,6 +38,7 @@ def _ticket_media(m) -> bool:
     )
 
 async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    CORRELATION_ID.set(f"pho{getattr(update, 'update_id', '-')}")
     u = update.effective_user
     upsert_user(u)
     if not await access_ok(update):
@@ -156,6 +157,7 @@ async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_receipt_admin(context, oid)
 
 async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    CORRELATION_ID.set(f"msg{getattr(update, 'update_id', '-')}")
     u = update.effective_user
     m = update.effective_message
     if not u or not m: return
@@ -1556,6 +1558,51 @@ async def admin_action(update, context, a) -> bool:
         await return_to_screen(context, aid, m, "a:settings")
         return True
 
+    if name in {"loyalty_set", "lifecycle_set"}:
+        if not m.text or not m.text.strip():
+            return True
+        from ..settings_schema import validate_setting
+        try:
+            value = validate_setting(payload, m.text.strip())
+        except ValueError as exc:
+            await m.reply_text(f"❌ {exc}")
+            return True
+        set_setting(payload, value)
+        clear_action(aid)
+        audit(aid, payload, value)
+        target = "a:loyalty" if name == "loyalty_set" else (
+            "a:backupset" if payload.startswith("backup_") else (
+                "a:portalset" if payload.startswith("portal_") else "a:lifeset"
+            )
+        )
+        await return_to_screen(context, aid, m, target)
+        return True
+
+    if name == "campaign_add":
+        if not m.text:
+            return True
+        parts = [p.strip() for p in m.text.replace("،", "|").split("|")]
+        if len(parts) < 3:
+            await m.reply_text(
+                "❌ فرمت درست نیست.\n<code>code | عنوان | درصد تخفیف | سقف</code>\n"
+                "مثال: <code>summer | فروش تابستان | 15 | 50</code>",
+                parse_mode="HTML",
+            )
+            return True
+        code = parts[0]
+        title = parts[1]
+        pct = to_int(parts[2])
+        cap = to_int(parts[3]) if len(parts) > 3 and parts[3] else 0
+        from ..features.campaigns import create_campaign
+        ok, msg = create_campaign(code, title, pct if pct is not None else -1, cap or 0)
+        if not ok:
+            await m.reply_text("❌ " + msg)
+            return True
+        clear_action(aid)
+        audit(aid, "campaign_add", f"{code};{pct};{cap}")
+        await return_to_screen(context, aid, m, "a:campaigns")
+        return True
+
     if name == "xui_new_client":
         if not m.text:
             return True
@@ -1650,6 +1697,40 @@ async def admin_action(update, context, a) -> bool:
             return True
         clear_action(aid); audit(aid, "ticket_reply", str(t["id"]))
         await return_to_screen(context, aid, m, f"a:ticket:{int(t['id'])}")
+        return True
+
+    if name == "ticket_quick_add":
+        if not m.text or "::" not in m.text:
+            await m.reply_text("❌ فرمت درست نیست: <code>عنوان::متن پاسخ</code>", parse_mode="HTML")
+            return True
+        label, body = m.text.split("::", 1)
+        from ..features.support_quality import add_quick_reply
+        ok, msg = add_quick_reply(label, body)
+        if not ok:
+            await m.reply_text("❌ " + msg)
+            return True
+        clear_action(aid)
+        audit(aid, "ticket_quick_add", label.strip()[:24])
+        await return_to_screen(context, aid, m, "a:tquick")
+        return True
+
+    if name == "ticket_tag_add":
+        tid = to_int(payload)
+        raw = (m.text or "").strip().replace(",", "")
+        if tid is None or not raw:
+            clear_action(aid)
+            await m.reply_text("برچسب معتبر نیست.")
+            return True
+        from ..features.support_quality import toggle_ticket_tag
+        t = get_ticket(tid)
+        if not t:
+            clear_action(aid)
+            await m.reply_text("تیکت پیدا نشد.")
+            return True
+        toggle_ticket_tag(tid, raw[:24], t=t)
+        clear_action(aid)
+        audit(aid, "ticket_tag", f"{tid}:{raw[:24]}")
+        await return_to_screen(context, aid, m, f"a:ttag:{tid}")
         return True
 
     if name == "ticket_note":

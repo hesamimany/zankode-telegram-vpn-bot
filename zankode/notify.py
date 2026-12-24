@@ -70,6 +70,46 @@ def admin_actor_label(uid: Optional[int]) -> str:
 def esc_label(value: str) -> str:
     return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
+def resolution_detail(
+    *,
+    user: Optional[str] = None,
+    user_id: Optional[int] = None,
+    category: str = "",
+    priority: str = "",
+    amount: Optional[int] = None,
+    reason: str = "",
+    excerpt: str = "",
+    media: str = "",
+) -> str:
+    """One shared format for the detail lines under a resolution notice.
+
+    Every work item (receipt, top-up, ticket) adds context below the actor
+    line. Formatting it here keeps the same fields in the same order and — the
+    bug this replaces — makes it impossible to pass the actor line twice.
+    """
+    lines: list[str] = []
+    if user is not None or user_id is not None:
+        who = esc_label(user or "—")
+        if user_id is not None:
+            who += f" • 🆔 <code>{int(user_id)}</code>"
+        lines.append(f"🧑 کاربر: {who}")
+    if category or priority:
+        parts = [p for p in (category, priority) if p]
+        lines.append("🏷 " + " • ".join(esc_label(p) for p in parts))
+    if amount is not None:
+        lines.append(f"💰 مبلغ: {int(amount):,} تومان")
+    if reason:
+        lines.append(f"📝 {esc_label(str(reason)[:120])}")
+    text = " ".join(str(excerpt or "").split())
+    if text:
+        lines.append(f"💬 «{esc_label(text[:80])}»")
+    elif media == "photo":
+        lines.append("💬 پاسخ: 📷 عکس")
+    elif media == "file":
+        lines.append("💬 پاسخ: 📎 فایل")
+    return "\n".join(lines)
+
+
 async def resolve_admin_alerts(
     context_or_bot,
     kind: str,
@@ -78,13 +118,15 @@ async def resolve_admin_alerts(
     actor: Optional[int] = None,
     verdict: str = "",
     extra: str = "",
+    reply_markup=None,
 ) -> int:
     """Retire every admin copy of one work item and tell the others who acted.
 
     Telegram does not hand back an edited message's old text, so the card keeps
     its body: its inline keyboard is removed (a stale ✅ can no longer be
     pressed) and one short line says what happened and by whom. The pressing
-    admin is skipped — they already know.
+    admin is skipped — they already know. ``reply_markup`` lets the notice carry
+    a deep link back to the handled item (e.g. the ticket).
     """
     rows = unresolved_admin_alerts(kind, entity_id)
     if not rows:
@@ -115,7 +157,8 @@ async def resolve_admin_alerts(
             continue
         try:
             await bot.send_message(
-                int(row["admin_id"]), premium_html(body), parse_mode="HTML"
+                int(row["admin_id"]), premium_html(body), parse_mode="HTML",
+                reply_markup=reply_markup,
             )
         except TelegramError:
             continue

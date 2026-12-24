@@ -48,7 +48,10 @@ It:
    row still retires;
 3. marks the rows resolved with the actor and timestamp;
 4. sends **one** short line — the verdict plus `name • HH:MM` — to every admin
-   except the actor, who already knows.
+   except the actor, who already knows. The optional `extra` block adds context
+   lines under the actor line (amount for a top-up, reason for a rejection,
+   buyer/category/reply excerpt for a ticket answer); it must never repeat the
+   actor line.
 
 A second call returns 0 and sends nothing, so double presses and re-delivery
 retries are harmless.

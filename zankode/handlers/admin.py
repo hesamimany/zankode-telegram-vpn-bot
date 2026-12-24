@@ -11,8 +11,10 @@ from ..ui import *
 from ..ui import _user_icon_setting_key
 from ..services import *
 from ..forcejoin import invalidate, validate_channels, validate_report
-from ..notify import resolve_admin_alerts, stale_alert_text
+from ..notify import resolution_detail, resolve_admin_alerts, stale_alert_text
 from .admin_views import *
+from .admin_panels import *
+from .admin_extras import handle_extra_callback
 from .xuiactions import (
     email_for, render_client_detail, render_clients_list,
 )
@@ -67,6 +69,9 @@ async def admin_callback(q, context, data: str):
     # never overwrite a screen the admin moved on to.
     if data not in ("a:stats", "a:statslive"):
         _stop_live_dashboard(context, aid)
+
+    if await handle_extra_callback(q, context, data, aid):
+        return
 
     if data == "a:panel":
         clear_action(aid)
@@ -305,12 +310,12 @@ async def admin_callback(q, context, data: str):
 
     if data == "a:stats":
         live = _is_live_dashboard(context, aid)
-        await edit(q, admin_stats_text(), admin_stats_kb(aid, live=live))
+        await edit(q, await run_in_thread(admin_stats_text), admin_stats_kb(aid, live=live))
         return
 
     if data == "a:statslive":
         live = _toggle_live_dashboard(context, q, aid)
-        await edit(q, admin_stats_text(), admin_stats_kb(aid, live=live))
+        await edit(q, await run_in_thread(admin_stats_text), admin_stats_kb(aid, live=live))
         await answer(
             q,
             "🟢 بروزرسانی زنده روشن شد." if live else "⏹ بروزرسانی زنده خاموش شد.",
@@ -386,7 +391,7 @@ async def admin_callback(q, context, data: str):
 
     if data.startswith("a:targetseg:"):
         segment = data.split(":", 2)[2]
-        ids = segment_user_ids(segment)
+        ids = await run_in_thread(segment_user_ids, segment)
         if not ids:
             await answer(q, "این سگمنت فعلاً کاربری ندارد.", True)
             return
@@ -466,11 +471,16 @@ async def admin_callback(q, context, data: str):
             )
             return
         audit(aid, "wallet_topup_approve", f"topup={tid};user={top['user_id']}")
+        top_user = get_user(int(top["user_id"]))
         await resolve_admin_alerts(
             context, "topup", tid,
             actor=aid,
             verdict=f"شارژ کیف پول #{tid} تأیید شد",
-            extra=f"💰 {money(top['amount'])}",
+            extra=resolution_detail(
+                user=str((top_user["full_name"] if top_user else "") or "—"),
+                user_id=int(top["user_id"]),
+                amount=int(top["amount"]),
+            ),
         )
         try:
             await context.bot.send_message(
@@ -576,14 +586,14 @@ async def admin_callback(q, context, data: str):
         return
 
     if data == "a:report:today":
-        await edit(q, today_report_text(), InlineKeyboardMarkup([
+        await edit(q, await run_in_thread(today_report_text), InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:report:today")],
             [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
         ]))
         return
 
     if data == "a:report:month":
-        report, _ = month_report_text(current=True)
+        report, _ = await run_in_thread(month_report_text, current=True)
         await edit(q, report, InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:report:month")],
             [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
@@ -592,14 +602,14 @@ async def admin_callback(q, context, data: str):
 
     if data in ("a:report:7d", "a:report:30d"):
         days = 7 if data.endswith("7d") else 30
-        await edit(q, rolling_report_text(days), InlineKeyboardMarkup([
+        await edit(q, await run_in_thread(rolling_report_text, days), InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 بروزرسانی", callback_data=data)],
             [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
         ]))
         return
 
     if data == "a:report:prevmonth":
-        report, _ = month_report_text(current=False)
+        report, _ = await run_in_thread(month_report_text, current=False)
         await edit(q, report, InlineKeyboardMarkup([
             [InlineKeyboardButton("🔄 بروزرسانی", callback_data="a:report:prevmonth")],
             [InlineKeyboardButton("↩️ گزارش‌ها", callback_data="a:reports")],
@@ -1952,6 +1962,13 @@ async def admin_callback(q, context, data: str):
                 context, "ticket", tid,
                 actor=aid,
                 verdict=f"تیکت #{tid} بسته شد",
+                extra=resolution_detail(
+                    user=str(t["full_name"] or "—"), user_id=int(t["user_id"]),
+                    category=ticket_category_text(t), priority=ticket_priority_text(t),
+                ),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🎫 مشاهده تیکت", callback_data=f"a:ticket:{tid}")
+                ]]),
             )
             with db() as c:
                 c.execute(
@@ -2001,11 +2018,13 @@ async def admin_callback(q, context, data: str):
             await answer(q, "درخواست ارسال منقضی شده؛ دوباره از پیام همگانی شروع کن.", True)
             return
         if pending.get("scope") == "segment":
-            ids = segment_user_ids(str(pending.get("segment") or ""))
+            ids = await run_in_thread(
+                segment_user_ids, str(pending.get("segment") or "")
+            )
             scope, segment = "segment", str(pending.get("segment") or "")
             title = segment_display_label(segment)
         else:
-            ids = broadcast_recipient_ids()
+            ids = await run_in_thread(broadcast_recipient_ids)
             scope, segment = "all", ""
             title = "همه کاربران"
         clear_broadcast_pending(aid)
@@ -2554,7 +2573,7 @@ async def reject(context, oid: int, reason: str, actor: Optional[int] = None):
         context, "receipt", oid,
         actor=actor,
         verdict=f"سفارش #{oid} رد شد",
-        extra=f"📝 {esc(reason[:120])}",
+        extra=resolution_detail(reason=reason),
     )
     try:
         await context.bot.send_message(

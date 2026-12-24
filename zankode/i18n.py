@@ -1,0 +1,154 @@
+# -*- coding: utf-8 -*-
+"""Small localization and formatting layer.
+
+User-facing strings are mostly Persian inline in the handlers. This module
+centralizes the parts that new code (and future migrations) should use:
+
+* ``t(key, **kwargs)`` looks a key up in the active language catalog
+  (``ui_language`` setting, default ``fa``) and falls back to ``fa`` then the
+  key itself;
+* formatting helpers (``money``, ``number``, ``date``, ``datetime``, ``percent``,
+  ``relative_minutes``) keep number/date presentation in one place so a locale
+  switch or a formatting fix is a single edit.
+
+The catalog grows incrementally: a key that is not translated yet renders in
+the source language instead of breaking the screen.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Optional
+
+from .config import *  # noqa: F401,F403
+from .utils import (
+    esc, gregorian_to_jalali, iran_now, jalali_date, money as _money,
+    parse_db_dt,
+)
+
+CATALOG: dict[str, dict[str, str]] = {
+    "fa": {
+        "common.back": "بازگشت",
+        "common.main_menu": "منوی اصلی",
+        "common.yes": "بله",
+        "common.no": "خیر",
+        "common.save": "ذخیره",
+        "loyalty.title": "باشگاه امتیازها",
+        "loyalty.points": "امتیاز فعلی",
+        "loyalty.tier": "سطح",
+        "loyalty.redeem": "تبدیل به کیف پول",
+        "loyalty.disabled": "باشگاه امتیازها فعلاً غیرفعال است.",
+        "quota.title": "خرید حجم اضافه",
+        "quota.per_gb": "هر گیگ",
+        "quota.added": "{gb} گیگ به حجم سرویس اضافه شد.",
+        "usage.alert": "حجم سرویس به {percent}٪ رسید",
+        "usage.full": "حجم سرویس تمام شد",
+        "autorenew.title": "تمدید خودکار",
+        "autorenew.on": "تمدید خودکار روشن شد.",
+        "autorenew.off": "تمدید خودکار خاموش شد.",
+        "campaign.title": "کمپین فروشگاه",
+        "portal.title": "لینک مرورگر کانفیگ",
+        "portal.expires": "این لینک تا {date} معتبر است.",
+        "analytics.title": "تحلیل مشتریان",
+        "support.title": "کیفیت پشتیبانی",
+    },
+    "en": {
+        "common.back": "Back",
+        "common.main_menu": "Main menu",
+        "common.yes": "Yes",
+        "common.no": "No",
+        "common.save": "Save",
+        "loyalty.title": "Loyalty club",
+        "loyalty.points": "Current points",
+        "loyalty.tier": "Tier",
+        "loyalty.redeem": "Redeem to wallet",
+        "loyalty.disabled": "The loyalty club is currently disabled.",
+        "quota.title": "Buy extra quota",
+        "quota.per_gb": "Per GB",
+        "quota.added": "{gb} GB added to your service.",
+        "usage.alert": "Service traffic reached {percent}%",
+        "usage.full": "Service traffic is exhausted",
+        "autorenew.title": "Auto-renew",
+        "autorenew.on": "Auto-renew enabled.",
+        "autorenew.off": "Auto-renew disabled.",
+        "campaign.title": "Store campaign",
+        "portal.title": "Config browser link",
+        "portal.expires": "This link is valid until {date}.",
+        "analytics.title": "Customer analytics",
+        "support.title": "Support quality",
+    },
+}
+
+
+def current_language() -> str:
+    try:
+        from .settings_schema import validate_setting
+        from .storage import setting
+        raw = setting("ui_language", "fa")
+        lang = validate_setting("ui_language", raw or "fa")
+    except Exception:
+        lang = "fa"
+    return lang if lang in CATALOG else "fa"
+
+
+def t(key: str, *, lang: Optional[str] = None, **kwargs: Any) -> str:
+    """Translate ``key`` in the active language; ``kwargs`` format the text."""
+    code = lang if lang in CATALOG else current_language()
+    template = (
+        CATALOG.get(code, {}).get(key)
+        or CATALOG.get("fa", {}).get(key)
+        or key
+    )
+    try:
+        return template.format(**kwargs) if kwargs else template
+    except (KeyError, IndexError, ValueError):
+        return template
+
+
+# ---- formatting helpers ---------------------------------------------------
+
+def money(value: int) -> str:
+    return _money(int(value or 0))
+
+
+def number(value: Any) -> str:
+    try:
+        return f"{int(value or 0):,}"
+    except (TypeError, ValueError):
+        return str(value or "")
+
+
+def date(value) -> str:
+    """Jalali date for a datetime/DB string; em dash for empty values."""
+    return jalali_date(value)
+
+
+def datetime_text(value) -> str:
+    dt = value if hasattr(value, "strftime") else parse_db_dt(value)
+    if not dt:
+        return "—"
+    return f"{jalali_date(dt)} {dt.strftime('%H:%M')}"
+
+
+def percent(part: Any, whole: Any, digits: int = 1) -> str:
+    try:
+        p, w = float(part), float(whole)
+    except (TypeError, ValueError):
+        return "—"
+    if w == 0:
+        return "—"
+    return f"{(p / w * 100):.{digits}f}%"
+
+
+def relative_minutes(seconds: Any) -> str:
+    try:
+        mins = float(seconds) / 60.0
+    except (TypeError, ValueError):
+        return "—"
+    if mins < 1:
+        return "کمتر از ۱ دقیقه"
+    if mins < 60:
+        return f"{int(round(mins))} دقیقه"
+    hours = mins / 60.0
+    if hours < 24:
+        return f"{hours:.1f} ساعت"
+    return f"{hours / 24:.1f} روز"

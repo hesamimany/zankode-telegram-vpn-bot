@@ -59,7 +59,7 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     CAP_PANEL: (
         "a:panel", "a:more", "a:stats", "a:statslive", "a:notifications", "a:inbox",
         "a:inbox:", "a:undo", "a:undook:",
-        "a:globalsearch", "a:configsearch",
+        "a:globalsearch", "a:configsearch", "a:sysstatus",
         "a:fraud", "a:fraudusers:", "a:segments", "a:segmentlist:",
         "a:users", "a:user:", "a:unote:", "a:unotedel:",
         "a:deliverylog", "a:deliveryorders:", "a:deliveryitem:",
@@ -77,6 +77,8 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
     CAP_TICKETS: (
         "a:tickets:", "a:ticket:", "a:treply:", "a:tclose:", "a:tclosed:",
         "a:tcat:", "a:tq:", "a:tassign:", "a:tnote:", "a:treopen:", "a:tsearch",
+        "a:supportq", "a:tquick", "a:tquickadd", "a:tquicklit:",
+        "a:ttag:", "a:ttagset:", "a:ttagadd:",
     ),
     CAP_WALLETS: (
         "a:wallets", "a:wtopups:", "a:wtopup:", "a:wapprove:", "a:wreject:",
@@ -101,12 +103,13 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         "a:coupons", "a:cadd", "a:cnew:", "a:cquick", "a:cbadd", "a:coupon:",
         "a:ctoggle:", "a:cdel:", "a:cscope:", "a:cscopeprod:", "a:cscopecat:",
         "a:cscopeplan:",
+        "a:campaigns", "a:campadd", "a:camptoggle:", "a:campdel:",
     ),
     CAP_BROADCAST: (
         "a:broadcast", "a:bcsend", "a:bctest", "a:bccancel", "a:bcstop:",
         "a:target", "a:targetplans", "a:targetseg:",
     ),
-    CAP_REPORTS: ("a:reports", "a:report:"),
+    CAP_REPORTS: ("a:reports", "a:report:", "a:analytics"),
     CAP_EXPORTS: ("a:exports", "a:export:"),
     CAP_XUI: (
         "a:xui", "a:xuic:", "a:xuiv:", "a:xuinew", "a:xuitog:", "a:xuiq:",
@@ -122,8 +125,11 @@ CAPABILITY_PREFIXES: dict[str, tuple[str, ...]] = {
         # Wheel of fortune: it pays real wallet money, so it stays owner-only.
         "a:wheel", "a:wtoggle", "a:wset:", "a:wprizes", "a:wprizeadd",
         "a:wprizedel:", "a:wreset",
+        "a:loyalty", "a:loytoggle", "a:loyprompt:",
+        "a:lifeset", "a:lifetoggle:", "a:lifeprompt:",
+        "a:portalset",
     ),
-    CAP_BACKUP: ("a:backup",),
+    CAP_BACKUP: ("a:backup", "a:backupset"),
     CAP_ADMINS: ("a:admins", "a:arole:", "a:agrant:", "a:arevoke:", "a:arevokeok:"),
     # Card-to-card destination cards + crypto invoices. Prefix order matters
     # only for readability; resolution is longest-prefix-wins.
@@ -194,6 +200,9 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "coupon_add": CAP_COUPONS,
     "coupon_step": CAP_COUPONS,
     "coupon_bulk": CAP_COUPONS,
+    "campaign_add": CAP_COUPONS,
+    "loyalty_set": CAP_SETTINGS,
+    "lifecycle_set": CAP_SETTINGS,
     "wheel_cost": CAP_SETTINGS,
     "wheel_cooldown": CAP_SETTINGS,
     # Referral program settings (payout rates and milestone targets).
@@ -218,6 +227,8 @@ ACTION_CAPABILITIES: dict[str, str] = {
     "ticket_reply": CAP_TICKETS,
     "ticket_note": CAP_TICKETS,
     "ticket_search": CAP_TICKETS,
+    "ticket_quick_add": CAP_TICKETS,
+    "ticket_tag_add": CAP_TICKETS,
     "broadcast": CAP_BROADCAST,
     "card_add": CAP_PAYMENTS,
     "card_edit": CAP_PAYMENTS,

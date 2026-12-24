@@ -325,7 +325,10 @@ def admin_stats_kb(uid: Optional[int] = None, live: bool = False) -> InlineKeybo
             InlineKeyboardButton("📈 گزارش‌ها", callback_data="a:reports"),
             InlineKeyboardButton("📤 خروجی CSV", callback_data="a:export:orders"),
         ],
-        [InlineKeyboardButton("👑 سگمنت مشتری‌ها", callback_data="a:segments")],
+        [
+            InlineKeyboardButton("📊 تحلیل مشتریان", callback_data="a:analytics"),
+            InlineKeyboardButton("👑 سگمنت مشتری‌ها", callback_data="a:segments"),
+        ],
         [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
     ]
     return InlineKeyboardMarkup(_visible_rows(uid, rows))
@@ -414,6 +417,11 @@ def admin_more_kb(uid: Optional[int] = None) -> InlineKeyboardMarkup:
             InlineKeyboardButton("↩️ بازگردانی", callback_data="a:undo"),
         ],
         [
+            InlineKeyboardButton("📣 کمپین‌های فروش", callback_data="a:campaigns"),
+            InlineKeyboardButton("📊 تحلیل مشتریان", callback_data="a:analytics"),
+        ],
+        [
+            InlineKeyboardButton("🩺 وضعیت سیستم", callback_data="a:sysstatus"),
             InlineKeyboardButton("🔙 پنل اصلی", callback_data="a:panel"),
         ],
     ]
@@ -720,6 +728,11 @@ def user_order_text(o) -> str:
         s += "\n♾ اعتبار: بدون انقضا"
     if o["renew_parent_order_id"]:
         s += f"\n🔄 تمدید سرویس: <code>#{o['renew_parent_order_id']}</code>"
+    try:
+        if o["status"] == COMPLETED and int(o["auto_renew"] or 0):
+            s += "\n🔁 تمدید خودکار: <b>روشن ✅</b>"
+    except (KeyError, IndexError, TypeError):
+        pass
 
     xsvc = xui_service_for_order(int(o["id"]))
     if xsvc and str(xsvc["remote_status"]) != "deleted":
@@ -1096,6 +1109,12 @@ def ticket_transcript_text(t, msgs, *, for_admin: bool = False) -> str:
         )
         if int(t["assigned_to"] or 0):
             lines.append(f"🙋 در دست: <code>{t['assigned_to']}</code>")
+        try:
+            tags = [x.strip() for x in str(t["tags"] or "").split(",") if x.strip()]
+        except (KeyError, IndexError, TypeError):
+            tags = []
+        if tags:
+            lines.append("🏷 برچسب‌ها: " + " • ".join(esc(x) for x in tags))
     if int(t["rating"] or 0):
         lines.append(f"⭐ امتیاز کاربر: <b>{int(t['rating'])}/5</b>")
     lines.append(divider())
@@ -1196,6 +1215,9 @@ def admin_ticket_kb(tid: int, uid: Optional[int] = None, t=None) -> InlineKeyboa
     ], [
         InlineKeyboardButton("🙋 اختصاص به من", callback_data=f"a:tassign:{tid}"),
         InlineKeyboardButton("🔒 یادداشت داخلی", callback_data=f"a:tnote:{tid}"),
+    ], [
+        InlineKeyboardButton("🏷 برچسب‌ها", callback_data=f"a:ttag:{tid}"),
+        InlineKeyboardButton("📊 کیفیت پشتیبانی", callback_data="a:supportq"),
     ]]
     if t is not None and str(t["status"]) == "closed":
         rows.append([InlineKeyboardButton("🔄 بازگشایی", callback_data=f"a:treopen:{tid}")])

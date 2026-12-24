@@ -1,0 +1,15 @@
+[tool.ruff]
+target-version = "py311"
+line-length = 140
+extend-exclude = [".venv", ".rpiv"]
+
+[tool.ruff.lint]
+# Start with correctness rules only (syntax + undefined names). The codebase
+# carries wildcard imports by design, so pyflakes import rules would be noise;
+# these catch real bugs (typos, undefined symbols) without a mass rewrite.
+select = ["E9", "F63", "F82"]
+
+[tool.coverage.run]
+branch = false
+source = ["zankode"]
+omit = ["tests/*", ".venv/*"]

@@ -151,6 +151,7 @@ async def user_callback(q, context, data: str):
             InlineKeyboardMarkup([
                 [user_button("➕ شارژ حساب", callback_data="u:wtopupmenu", style="success")],
                 [user_button("🎁 ثبت کد هدیه", callback_data="u:bonus", style="success")],
+                [user_button("⭐ باشگاه امتیازها", callback_data="u:loyalty", style="primary")],
                 [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")],
             ])
         )
@@ -474,6 +475,8 @@ async def user_callback(q, context, data: str):
             active = bool(exp and exp > iran_now() and service_state(o) == "فعال ✅")
             active_n += int(active)
             tail = f"تا {jalali_date(exp)}" if exp else "تحویل‌شده"
+            if int(o["auto_renew"] or 0):
+                tail += " • 🔁"
             rows.append([
                 user_button(
                     f"💎 #{o['id']} • {o['plan_title']} • {tail}",
@@ -1199,6 +1202,15 @@ async def user_callback(q, context, data: str):
         remaining = human_bytes(st.remaining_bytes) if st.remaining_bytes >= 0 else "نامحدود"
         online = "آنلاین 🟢" if st.online is True else ("آفلاین ⚪" if st.online is False else "نامشخص")
         live_rows = [[user_button("🔄 بروزرسانی", callback_data=f"u:xui:{oid}", style="primary")]]
+        try:
+            from ..features.usage import quota_addon_options, quota_price_per_gb
+            if quota_price_per_gb() > 0 and quota_addon_options() and not int(o["is_gift"] or 0):
+                live_rows.append([user_button(
+                    "➕ خرید حجم اضافه", callback_data=f"u:quotaadd:{service_root_id(int(oid))}",
+                    style="success",
+                )])
+        except Exception:
+            pass
         if int(o["is_gift"] or 0):
             gift = gift_for_order(int(o["id"]))
             back_cb = f"u:giftservice:{gift['id']}" if gift else "u:services"
@@ -1248,6 +1260,138 @@ async def user_callback(q, context, data: str):
             await answer(q, "ارسال کانفیگ ناموفق بود؛ دوباره تلاش کن.", True)
         return
 
+    if data.startswith("u:autorenew:"):
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if not o or int(o["service_owner_user_id"] or o["user_id"]) != uid:
+            await answer(q, "سرویس پیدا نشد.", True)
+            return
+        from ..features.auto_renew import toggle_auto_renew
+        on = toggle_auto_renew(int(oid), uid)
+        if on is None:
+            await answer(q, "تمدید خودکار برای این سرویس فعال نیست.", True)
+            return
+        await answer(q, "✅ تمدید خودکار روشن شد." if on else "⛔ تمدید خودکار خاموش شد.")
+        await user_callback(q, context, f"u:order:{int(o['id'])}")
+        return
+
+    if data.startswith("u:portal:"):
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if not o or int(o["user_id"]) != uid or str(o["status"]) != COMPLETED:
+            await answer(q, "لینک مرورگر برای این سفارش در دسترس نیست.", True)
+            return
+        if not str(o["delivered_config"] or ""):
+            await answer(q, "این سفارش فایل یا کانفیگ متنی برای پورتال ندارد.", True)
+            return
+        from ..features.portal import create_portal_token
+        info = create_portal_token(uid, int(o["id"]))
+        if not info:
+            await answer(q, "ساخت لینک ناموفق بود.", True)
+            return
+        audit(uid, "portal_link_create", f"order={o['id']};hours={info['hours']}")
+        await edit(
+            q,
+            f"🌐 <b>لینک مرورگر کانفیگ</b>\n\n"
+            f"📦 سفارش #{o['id']} • {esc(o['plan_title'])}\n"
+            f"⏳ این لینک تا <b>{jalali_date(info['expires_at'])}</b> معتبر است.\n\n"
+            "لینک را در مرورگر باز کن یا دکمه زیر را بزن:",
+            InlineKeyboardMarkup([
+                [InlineKeyboardButton("🌐 باز کردن صفحه کانفیگ", url=info["url"])],
+                [user_button("↩️ بازگشت به سفارش", callback_data=f"u:order:{o['id']}", style="danger")],
+            ]),
+        )
+        return
+
+    if data == "u:loyalty":
+        from ..features.loyalty import loyalty_summary_text, loyalty_account
+        acct = loyalty_account(uid)
+        rows = []
+        if acct["enabled"] and acct["points"] >= acct["min_redeem"]:
+            rows.append([user_button(
+                f"💸 تبدیل {acct['points']} امتیاز به کیف پول",
+                callback_data="u:loyaltyredeem",
+                style="success",
+            )])
+        rows.append([user_menu_button("wallet", "بازگشت به کیف پول", callback_data="u:wallet", style="danger")])
+        await edit(q, loyalty_summary_text(uid), InlineKeyboardMarkup(rows))
+        return
+
+    if data == "u:loyaltyredeem":
+        if rate_limit(context, uid, "loyalty_redeem", 3.0):
+            await answer(q, "چند ثانیه صبر کن.", True)
+            return
+        from ..features.loyalty import redeem_points
+        ok, msg, _toman = redeem_points(uid)
+        await answer(q, ("✅ " if ok else "❌ ") + msg, not ok)
+        await user_callback(q, context, "u:loyalty")
+        return
+
+    if data.startswith("u:quotaaddok:"):
+        parts = data.split(":")
+        oid = to_int(parts[2]) if len(parts) > 2 else None
+        gb = to_int(parts[3]) if len(parts) > 3 else None
+        if oid is None or gb is None:
+            await answer(q, "درخواست معتبر نیست.", True)
+            return
+        if rate_limit(context, uid, "quota_addon", 3.0):
+            await answer(q, "چند ثانیه صبر کن.", True)
+            return
+        from ..features.usage import purchase_quota_addon
+        ok, msg, _total = await purchase_quota_addon(uid, oid, gb)
+        if not ok:
+            await answer(q, msg, True)
+            # Re-render the order screen so a shortfall is visible.
+            o = get_order(int(oid))
+            if o:
+                await user_callback(q, context, f"u:order:{int(o['id'])}")
+            return
+        await answer(q, "✅ " + msg)
+        audit(uid, "quota_addon_buy", f"order={oid};gb={gb}")
+        await user_callback(q, context, f"u:xui:{int(oid)}")
+        return
+
+    if data.startswith("u:quotaadd:"):
+        oid = to_int(data.rsplit(":", 1)[1])
+        root = service_root_id(int(oid)) if oid is not None else None
+        o = get_order(root) if root is not None else None
+        if not o or int(o["service_owner_user_id"] or o["user_id"]) != uid:
+            await answer(q, "سرویس پیدا نشد.", True)
+            return
+        from ..features.usage import (
+            quota_addon_options, quota_cost, quota_price_per_gb,
+        )
+        from ..ui import service_usage_block
+        per = quota_price_per_gb()
+        if per <= 0 or not quota_addon_options():
+            await answer(q, "خرید حجم اضافه فعلاً فعال نیست.", True)
+            return
+        svc = xui_service_for_order(int(root))
+        rows = []
+        for gb in quota_addon_options():
+            rows.append([user_button(
+                f"➕ {gb} گیگ • {money(quota_cost(gb))}",
+                callback_data=f"u:quotaaddok:{root}:{gb}",
+                style="success",
+            )])
+        rows.append([user_button("↩️ بازگشت به سرویس", callback_data=f"u:xui:{root}", style="danger")])
+        usage_line = ""
+        if svc:
+            usage_line = (
+                f"\n📊 مصرف: <b>{human_bytes(int(svc['last_used_bytes'] or 0))}</b>"
+                f" از <b>{human_bytes(int(svc['total_bytes'] or 0))}</b>\n"
+            )
+        await edit(
+            q,
+            f"➕ <b>خرید حجم اضافه</b>\n\n"
+            f"📦 {esc(o['plan_title'])} #{root}\n"
+            f"💵 هر گیگ: <b>{money(per)}</b>\n"
+            f"💳 موجودی کیف پول: <b>{money(wallet_balance(uid))}</b>{usage_line}\n"
+            "حجم انتخابی به‌صورت آنی به سرویس اضافه می‌شود:",
+            InlineKeyboardMarkup(rows),
+        )
+        return
+
     if data.startswith("u:order:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
@@ -1270,11 +1414,23 @@ async def user_callback(q, context, data: str):
                     rows.append([user_button("🔌 وضعیت لحظه‌ای سرویس", callback_data=f"u:xui:{oid}", style="primary")])
                 if o["delivered_file_id"] or (o["delivered_config"] and len(str(o["delivered_config"])) > 1800):
                     rows.append([user_button("🔐 دریافت دوباره کانفیگ", callback_data=f"u:config:{oid}", style="primary")])
+                if o["delivered_config"]:
+                    rows.append([user_button(
+                        "🌐 لینک مرورگر کانفیگ", callback_data=f"u:portal:{oid}",
+                        style="primary",
+                    )])
                 if order_allows_renew(o):
                     rows.append([user_button("🔄 تمدید سریع سرویس", callback_data=f"u:renew:{oid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID)])
                     p_now = get_plan(o["plan_id"]) if o["plan_id"] else None
                     if p_now and p_now["is_active"] and wallet_balance(uid) >= int(p_now["price"]):
                         rows.append([user_button("⚡ تمدید فوری با کیف پول", callback_data=f"u:renewfast:{oid}", style="success")])
+                    if int(o["id"]) == service_root_id(int(o["id"])):
+                        auto_on = bool(int(o["auto_renew"] or 0))
+                        rows.append([user_button(
+                            "🔁 تمدید خودکار: روشن ✅" if auto_on else "🔁 تمدید خودکار: خاموش",
+                            callback_data=f"u:autorenew:{oid}",
+                            style="success" if auto_on else "primary",
+                        )])
             rows.append([user_button("🧾 فاکتور دیجیتال", callback_data=f"u:invoice:{oid}", style="primary")])
         rows.append([user_button("↩️ بازگشت به سفارش‌ها", callback_data="u:orders", style="danger")])
         await edit(q, user_order_text(o), InlineKeyboardMarkup(rows))

@@ -886,7 +886,7 @@ def init_db():
         ).fetchall()
         for item in roots:
             c.execute(
-                "UPDATE orders SET expires_at=?,expiry_warned_at=NULL,expired_notified_at=NULL "
+                "UPDATE orders SET expires_at=?,expiry_warned_at=NULL,expired_notified_at=NULL,expiry_remind_stage='' "
                 "WHERE id=? AND (expires_at IS NULL OR expires_at<?)",
                 (item["max_exp"], int(item["root_id"]), item["max_exp"]),
             )
@@ -960,6 +960,12 @@ def init_db():
 
         # Two-level catalog: existing plans become one product each.
         _backfill_products(c)
+
+        # Versioned migrations for everything added after the v1 baseline.
+        from .migrations import apply_migrations
+        applied = apply_migrations(c)
+        if applied:
+            log.info("applied schema migrations: %s", ",".join(str(v) for v in applied))
 
     try:
         if os.name != "nt":
@@ -1056,6 +1062,10 @@ def setting(k: str, default: str = "") -> str:
     return r["value"] if r else default
 
 def set_setting(k: str, v: str):
+    # Constrained keys are validated in one schema (settings_schema); unknown
+    # keys (per-admin pending payloads, migration flags) pass through verbatim.
+    from .settings_schema import validate_setting
+    v = validate_setting(k, v, strict=False)
     with db() as c:
         c.execute(
             "INSERT INTO settings(key,value) VALUES(?,?) "
@@ -3208,7 +3218,7 @@ def finalize_service_delivery(oid: int, config: str, *, owner_uid: Optional[int]
         # history while the root carries the authoritative current expiry.
         c.execute(
             "UPDATE orders SET expires_at=?,service_owner_user_id=COALESCE(?,service_owner_user_id),"
-            "expiry_warned_at=NULL,expired_notified_at=NULL,updated_at=? WHERE id=?",
+            "expiry_warned_at=NULL,expired_notified_at=NULL,expiry_remind_stage='',updated_at=? WHERE id=?",
             (db_dt(expiry) if expiry else None, effective_owner, n, root_id),
         )
         c.execute(
@@ -3299,6 +3309,20 @@ def create_order(
         if root_id is None:
             root_id = oid
             c.execute("UPDATE orders SET service_root_order_id=? WHERE id=?", (oid, oid))
+        # First-touch campaign attribution: every order from an attributed user
+        # carries the campaign code so the admin report can compute conversion.
+        try:
+            attr = c.execute(
+                "SELECT campaign_id,campaign_code FROM campaign_attributions WHERE user_id=?",
+                (uid,),
+            ).fetchone()
+            if attr:
+                c.execute(
+                    "UPDATE orders SET campaign_id=?,campaign_code=? WHERE id=?",
+                    (attr["campaign_id"], attr["campaign_code"], oid),
+                )
+        except Exception:
+            pass
         c.commit()
         return oid
     except Exception:
@@ -4298,346 +4322,6 @@ def cancel_old_unpaid_orders() -> list[dict[str, Any]]:
     finally:
         c.close()
 
-# ======================== Support tickets ========================
-# A ticket is a persisted two-way conversation, not one forwarded message:
-# both sides read the same transcript back, unread counters drive the badges,
-# and first_response_at/rating feed the operational stats.
-
-def open_ticket_for_user(uid: int):
-    """The user's current open ticket, if any."""
-    with db() as c:
-        return c.execute(
-            "SELECT * FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",
-            (uid,),
-        ).fetchone()
-
-def create_ticket(uid: int, category: str = "other", subject: str = "") -> int:
-    """Open a ticket, or return the one this user already has open."""
-    cat = category if category in TICKET_CATEGORIES else "other"
-    with db() as c:
-        r = c.execute(
-            "SELECT id,category FROM tickets WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1",
-            (uid,),
-        ).fetchone()
-        if r:
-            # A first-contact ticket has no category yet; adopt the one the user
-            # just picked instead of silently keeping "other".
-            if cat != "other" and str(r["category"] or "other") == "other":
-                c.execute("UPDATE tickets SET category=? WHERE id=?", (cat, int(r["id"])))
-            return int(r["id"])
-        n = now()
-        return _insert_returning_id(
-            c,
-            "INSERT INTO tickets(user_id,status,category,subject,priority,created_at,updated_at) "
-            "VALUES(?,'open',?,?,'normal',?,?)",
-            (uid, cat, str(subject or "")[:200], n, n),
-        )
-
-def get_ticket(tid: int):
-    with db() as c:
-        return c.execute("""
-            SELECT t.*,u.full_name,u.username FROM tickets t
-            JOIN users u ON u.user_id=t.user_id WHERE t.id=?
-        """, (tid,)).fetchone()
-
-def add_ticket_message(
-    tid: int,
-    *,
-    sender_id: Optional[int],
-    direction: str = "in",
-    kind: str = "text",
-    body: str = "",
-    file_id: str = "",
-    tg_message_id: int = 0,
-) -> tuple[int, bool]:
-    """Append one message and update the ticket's counters and priority.
-
-    Returns ``(message_id, priority_raised)``; the flag lets the caller mark an
-    escalation in the admin notification it is about to send.
-    """
-    direction = direction if direction in ("in", "out", "note") else "in"
-    body = str(body or "")
-    n = now()
-    raised = False
-    with db() as c:
-        t = c.execute("SELECT * FROM tickets WHERE id=?", (tid,)).fetchone()
-        if not t:
-            return 0, False
-        mid = _insert_returning_id(
-            c,
-            "INSERT INTO ticket_messages"
-            "(ticket_id,sender_id,direction,kind,body,file_id,tg_message_id,created_at) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (tid, sender_id, direction, kind, body, file_id, int(tg_message_id or 0), n),
-        )
-        if direction == "in":
-            text = body.lower()
-            raised = (
-                str(t["priority"] or "normal") != "high"
-                and any(word in text for word in TICKET_HIGH_PRIORITY_WORDS)
-            )
-            if raised:
-                c.execute(
-                    "UPDATE tickets SET updated_at=?,priority='high',"
-                    "unread_admin=COALESCE(unread_admin,0)+1 WHERE id=?",
-                    (n, tid),
-                )
-            else:
-                c.execute(
-                    "UPDATE tickets SET updated_at=?,"
-                    "unread_admin=COALESCE(unread_admin,0)+1 WHERE id=?",
-                    (n, tid),
-                )
-        elif direction == "out":
-            c.execute(
-                "UPDATE tickets SET updated_at=?,unread_user=COALESCE(unread_user,0)+1,"
-                "first_response_at=COALESCE(first_response_at,?) WHERE id=?",
-                (n, n, tid),
-            )
-        else:                                  # internal note: team only
-            c.execute("UPDATE tickets SET updated_at=? WHERE id=?", (n, tid))
-    return mid, raised
-
-def ticket_messages(tid: int, limit: int = 8, *, include_notes: bool = False) -> list:
-    """Newest `limit` messages as an oldest-first transcript."""
-    sql = "SELECT * FROM ticket_messages WHERE ticket_id=?"
-    if not include_notes:
-        sql += " AND direction<>'note'"
-    sql += " ORDER BY id DESC LIMIT ?"
-    with db() as c:
-        rows = c.execute(sql, (tid, int(limit))).fetchall()
-    return list(reversed(rows))
-
-def ticket_last_inbound(tid: int):
-    with db() as c:
-        return c.execute(
-            "SELECT * FROM ticket_messages WHERE ticket_id=? AND direction='in' "
-            "ORDER BY id DESC LIMIT 1",
-            (tid,),
-        ).fetchone()
-
-def mark_ticket_seen(tid: int, side: str = "admin") -> None:
-    """Clear one side's unread counter and stamp what it covered."""
-    column = "unread_admin" if side == "admin" else "unread_user"
-    direction = "in" if side == "admin" else "out"
-    n = now()
-    with db() as c:
-        c.execute(f"UPDATE tickets SET {column}=0 WHERE id=?", (tid,))
-        c.execute(
-            "UPDATE ticket_messages SET seen_at=COALESCE(seen_at,?) "
-            "WHERE ticket_id=? AND direction=? AND seen_at IS NULL",
-            (n, tid, direction),
-        )
-
-def mark_ticket_acknowledged(tid: int) -> None:
-    with db() as c:
-        c.execute("UPDATE tickets SET ack_at=? WHERE id=? AND ack_at IS NULL", (now(), tid))
-
-def ticket_unread_for_user(uid: int) -> int:
-    with db() as c:
-        return int(c.execute(
-            "SELECT COALESCE(SUM(unread_user),0) FROM tickets WHERE user_id=? AND status='open'",
-            (uid,),
-        ).fetchone()[0] or 0)
-
-def ticket_unread_admin_total() -> int:
-    with db() as c:
-        return int(c.execute(
-            "SELECT COALESCE(SUM(unread_admin),0) FROM tickets WHERE status='open'"
-        ).fetchone()[0] or 0)
-
-def list_tickets(page: int, status: str = "open", category: Optional[str] = None,
-                 per_page: int = PAGE_SIZE) -> list:
-    """One page of tickets, unread first, then most recently active."""
-    status = status if status in ("open", "closed") else "open"
-    where = ["t.status=?"]
-    params: list[Any] = [status]
-    if category and category in TICKET_CATEGORIES:
-        where.append("t.category=?")
-        params.append(category)
-    params += [per_page + 1, max(0, int(page)) * per_page]
-    sql = (
-        "SELECT t.*,u.full_name,u.username,"
-        "(SELECT m.body FROM ticket_messages m WHERE m.ticket_id=t.id AND m.direction<>'note' "
-        " ORDER BY m.id DESC LIMIT 1) AS last_body,"
-        "(SELECT m.direction FROM ticket_messages m WHERE m.ticket_id=t.id AND m.direction<>'note' "
-        " ORDER BY m.id DESC LIMIT 1) AS last_direction "
-        "FROM tickets t JOIN users u ON u.user_id=t.user_id "
-        "WHERE " + " AND ".join(where) +
-        " ORDER BY CASE WHEN t.unread_admin>0 THEN 0 ELSE 1 END, t.updated_at DESC "
-        "LIMIT ? OFFSET ?"
-    )
-    with db() as c:
-        return c.execute(sql, tuple(params)).fetchall()
-
-def search_tickets(term: str, per_page: int = PAGE_SIZE) -> list:
-    """Find tickets by number, user id, name or username."""
-    raw = str(term or "").strip()
-    if not raw:
-        return []
-    base = (
-        "SELECT t.*,u.full_name,u.username,"
-        "(SELECT m.body FROM ticket_messages m WHERE m.ticket_id=t.id AND m.direction<>'note' "
-        " ORDER BY m.id DESC LIMIT 1) AS last_body,"
-        "(SELECT m.direction FROM ticket_messages m WHERE m.ticket_id=t.id AND m.direction<>'note' "
-        " ORDER BY m.id DESC LIMIT 1) AS last_direction "
-        "FROM tickets t JOIN users u ON u.user_id=t.user_id WHERE "
-    )
-    number = to_int(raw.lstrip("#"))
-    with db() as c:
-        if number is not None:
-            return c.execute(
-                base + "(t.id=? OR t.user_id=?) ORDER BY t.updated_at DESC LIMIT ?",
-                (number, number, per_page + 1),
-            ).fetchall()
-        like = f"%{raw}%"
-        return c.execute(
-            base + "(u.full_name LIKE ? OR u.username LIKE ?) ORDER BY t.updated_at DESC LIMIT ?",
-            (like, like, per_page + 1),
-        ).fetchall()
-
-def assign_ticket(tid: int, admin_id: int) -> bool:
-    with db() as c:
-        cur = c.execute(
-            "UPDATE tickets SET assigned_to=?,updated_at=? WHERE id=? AND status='open'",
-            (int(admin_id), now(), tid),
-        )
-        return cur.rowcount == 1
-
-def close_ticket(tid: int, actor: Optional[int], reason: str = "") -> bool:
-    n = now()
-    with db() as c:
-        cur = c.execute(
-            "UPDATE tickets SET status='closed',closed_at=?,closed_by=?,updated_at=?,"
-            "unread_admin=0,subject=COALESCE(NULLIF(?, ''), subject) "
-            "WHERE id=? AND status='open'",
-            (n, int(actor or 0), n, str(reason or "")[:200], tid),
-        )
-        return cur.rowcount == 1
-
-def reopen_ticket(tid: int) -> bool:
-    """Reopen a closed ticket so the same conversation continues."""
-    n = now()
-    with db() as c:
-        cur = c.execute(
-            "UPDATE tickets SET status='open',closed_at=NULL,closed_by=NULL,updated_at=?,"
-            "escalated_at=NULL,nudged_at=NULL WHERE id=? AND status='closed'",
-            (n, tid),
-        )
-        return cur.rowcount == 1
-
-def rate_ticket(tid: int, stars: int, comment: Optional[str] = None) -> bool:
-    try:
-        value = max(1, min(5, int(stars)))
-    except (TypeError, ValueError):
-        return False
-    with db() as c:
-        cur = c.execute(
-            "UPDATE tickets SET rating=?,rating_comment=COALESCE(?,rating_comment) WHERE id=?",
-            (value, (str(comment)[:500] if comment is not None else None), tid),
-        )
-        return cur.rowcount == 1
-
-def ticket_quick_replies() -> list[tuple[str, str]]:
-    """Admin canned replies: the setting, else the built-in defaults."""
-    raw = setting("ticket_quick_replies", "").strip()
-    if raw:
-        out: list[tuple[str, str]] = []
-        for chunk in raw.split("||"):
-            if "::" not in chunk:
-                continue
-            label, body = chunk.split("::", 1)
-            label, body = label.strip(), body.strip()
-            if label and body:
-                out.append((label[:24], body[:600]))
-        if out:
-            return out
-    return list(DEFAULT_TICKET_QUICK_REPLIES)
-
-def ticket_stats() -> dict[str, Any]:
-    with db() as c:
-        open_count = int(c.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status='open'").fetchone()[0])
-        unread = int(c.execute(
-            "SELECT COALESCE(SUM(unread_admin),0) FROM tickets WHERE status='open'"
-        ).fetchone()[0] or 0)
-        unanswered = int(c.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status='open' AND first_response_at IS NULL"
-        ).fetchone()[0])
-        closed_total = int(c.execute(
-            "SELECT COUNT(*) FROM tickets WHERE status='closed'").fetchone()[0])
-        rated = c.execute(
-            "SELECT COUNT(*),COALESCE(AVG(rating),0) FROM tickets WHERE rating IS NOT NULL"
-        ).fetchone()
-        rows = c.execute(
-            "SELECT created_at,first_response_at,closed_at FROM tickets "
-            "WHERE first_response_at IS NOT NULL ORDER BY id DESC LIMIT 200"
-        ).fetchall()
-
-    firsts: list[float] = []
-    resolves: list[float] = []
-    for row in rows:
-        opened = parse_db_dt(row["created_at"])
-        answered = parse_db_dt(row["first_response_at"])
-        if opened and answered:
-            firsts.append(max(0.0, (answered - opened).total_seconds()))
-        if row["closed_at"] and opened:
-            closed = parse_db_dt(row["closed_at"])
-            if closed:
-                resolves.append(max(0.0, (closed - opened).total_seconds()))
-    return {
-        "open": open_count,
-        "unread": unread,
-        "unanswered": unanswered,
-        "closed": closed_total,
-        "avg_first_minutes": round(sum(firsts) / len(firsts) / 60, 1) if firsts else 0.0,
-        "avg_resolve_hours": round(sum(resolves) / len(resolves) / 3600, 1) if resolves else 0.0,
-        "rated": int(rated[0] or 0),
-        "avg_rating": round(float(rated[1] or 0), 1),
-    }
-
-def tickets_to_escalate(minutes: int) -> list:
-    """Open tickets nobody answered within the SLA window."""
-    cutoff = db_dt(iran_now() - timedelta(minutes=max(1, int(minutes))))
-    with db() as c:
-        return c.execute(
-            "SELECT t.*,u.full_name FROM tickets t JOIN users u ON u.user_id=t.user_id "
-            "WHERE t.status='open' AND t.first_response_at IS NULL AND t.escalated_at IS NULL "
-            "AND t.created_at<=? ORDER BY t.created_at LIMIT 20",
-            (cutoff,),
-        ).fetchall()
-
-def mark_ticket_escalated(tid: int) -> None:
-    with db() as c:
-        c.execute("UPDATE tickets SET escalated_at=? WHERE id=?", (now(), tid))
-
-def tickets_to_nudge(days: int) -> list:
-    """Open tickets where the ball is in the user's court and went quiet."""
-    cutoff = db_dt(iran_now() - timedelta(days=max(1, int(days))))
-    with db() as c:
-        return c.execute(
-            "SELECT t.*,u.full_name FROM tickets t JOIN users u ON u.user_id=t.user_id "
-            "WHERE t.status='open' AND t.nudged_at IS NULL AND t.updated_at<=? "
-            "AND (SELECT m.direction FROM ticket_messages m WHERE m.ticket_id=t.id "
-            "     AND m.direction<>'note' ORDER BY m.id DESC LIMIT 1)='out' "
-            "ORDER BY t.updated_at LIMIT 20",
-            (cutoff,),
-        ).fetchall()
-
-def mark_ticket_nudged(tid: int) -> None:
-    with db() as c:
-        c.execute("UPDATE tickets SET nudged_at=? WHERE id=?", (now(), tid))
-
-def tickets_to_autoclose(days: int) -> list:
-    """Open tickets idle for `days`, regardless of whose turn it is."""
-    cutoff = db_dt(iran_now() - timedelta(days=max(1, int(days))))
-    with db() as c:
-        return c.execute(
-            "SELECT t.*,u.full_name FROM tickets t JOIN users u ON u.user_id=t.user_id "
-            "WHERE t.status='open' AND t.updated_at<=? ORDER BY t.updated_at LIMIT 20",
-            (cutoff,),
-        ).fetchall()
-
 def coupon_by_code(code: str):
     with db() as c:
         return c.execute(
@@ -5243,167 +4927,8 @@ def apply_coupon(uid: int, oid: int, code: str) -> tuple[bool, str]:
     finally:
         c.close()
 
-
-# ============================ Wheel of fortune ============================
-# Every spin is one transaction: entry fee out of the wallet, draw, prize in,
-# and a wheel_spins row so the result can be audited like any other payout.
-
-def wheel_settings() -> dict[str, Any]:
-    """Current wheel configuration, with prizes already validated."""
-    return {
-        "enabled": setting_on("wheel_enabled"),
-        "cost": max(0, to_int(setting("wheel_cost", "0")) or 0),
-        "cooldown_hours": max(0, to_int(setting("wheel_cooldown_hours", "24")) or 0),
-        "prizes": wheelmod.normalize_prizes(setting("wheel_prizes", "")),
-    }
-
-
-def wheel_set_prizes(prizes: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Persist a validated prize table; returns what was actually stored."""
-    clean = wheelmod.normalize_prizes(prizes)
-    set_setting("wheel_prizes", wheelmod.dump_prizes(clean))
-    return clean
-
-
-def wheel_last_spin(uid: int):
-    with db() as c:
-        return c.execute(
-            "SELECT * FROM wheel_spins WHERE user_id=? ORDER BY id DESC LIMIT 1",
-            (uid,),
-        ).fetchone()
-
-
-def _wait_label(seconds: int) -> str:
-    seconds = max(0, int(seconds))
-    hours, rest = divmod(seconds, 3600)
-    minutes = rest // 60
-    if hours:
-        return f"{hours} ساعت و {minutes} دقیقه"
-    if minutes:
-        return f"{minutes} دقیقه"
-    return "کمتر از یک دقیقه"
-
-
-def human_wait(seconds: int) -> str:
-    """Short Persian label for a remaining wait, used in user-facing text."""
-    return _wait_label(seconds)
-
-
-def wheel_cooldown_remaining(uid: int, cooldown_hours: Optional[int] = None) -> int:
-    """Seconds until this user may spin again (0 when ready)."""
-    hours = wheel_settings()["cooldown_hours"] if cooldown_hours is None else int(cooldown_hours)
-    if hours <= 0:
-        return 0
-    last = wheel_last_spin(uid)
-    if not last:
-        return 0
-    last_dt = parse_db_dt(str(last["created_at"]))
-    if not last_dt:
-        return 0
-    delta = (last_dt + timedelta(hours=hours) - iran_now()).total_seconds()
-    return max(0, int(delta))
-
-
-def spin_wheel(uid: int) -> tuple[bool, str, dict[str, Any]]:
-    """Run one spin. Returns (ok, error_message, result_payload)."""
-    cfg = wheel_settings()
-    if not cfg["enabled"]:
-        return False, "گردونه شانس فعلاً غیرفعال است.", {}
-
-    prizes = cfg["prizes"]
-    cost = int(cfg["cost"])
-    wait = wheel_cooldown_remaining(uid, cfg["cooldown_hours"])
-    if wait > 0:
-        return False, f"تا چرخش بعدی {_wait_label(wait)} مانده.", {"wait": wait}
-
-    c = db()
-    try:
-        c.execute("BEGIN IMMEDIATE")
-        row = c.execute(
-            "SELECT wallet_balance FROM users WHERE user_id=?", (uid,)
-        ).fetchone()
-        if not row:
-            c.rollback()
-            return False, "حساب کاربری پیدا نشد.", {}
-
-        balance = int(row["wallet_balance"] or 0)
-        if cost > balance:
-            c.rollback()
-            return False, f"برای چرخش {money(cost)} موجودی کیف پول لازم است.", {}
-
-        stamp = now()
-        if cost:
-            balance -= cost
-            c.execute("UPDATE users SET wallet_balance=? WHERE user_id=?", (balance, uid))
-            c.execute(
-                "INSERT INTO wallet_transactions(user_id,amount,tx_type,reference_type,"
-                "reference_id,note,created_at) VALUES(?,?,?,?,?,?,?)",
-                (uid, -cost, "wheel_cost", "wheel", None, "هزینه چرخش گردونه", stamp),
-            )
-
-        sector = wheelmod.pick_prize(prizes)
-        prize = prizes[sector]
-        coupon_code = ""
-        if prize["kind"] == wheelmod.PRIZE_KIND_WALLET:
-            balance += int(prize["value"])
-            c.execute("UPDATE users SET wallet_balance=? WHERE user_id=?", (balance, uid))
-            c.execute(
-                "INSERT INTO wallet_transactions(user_id,amount,tx_type,reference_type,"
-                "reference_id,note,created_at) VALUES(?,?,?,?,?,?,?)",
-                (uid, int(prize["value"]), "wheel_prize", "wheel", None,
-                 f"جایزه گردونه: {prize['label']}", stamp),
-            )
-        elif prize["kind"] == wheelmod.PRIZE_KIND_COUPON:
-            # A personal code: owner-bound, one use, seven days to spend.
-            coupon_code = f"WHEEL-{secrets.token_hex(3).upper()}"
-            c.execute(
-                "INSERT INTO coupons(code,kind,value,max_uses,used_count,is_active,"
-                "created_at,expires_at,min_amount,max_discount,owner_user_id) "
-                "VALUES(?,?,?,?,0,1,?,?,0,0,?)",
-                (coupon_code, KIND_PERCENT, int(prize["value"]), 1, stamp,
-                 coupon_expiry_from_days(7), int(uid)),
-            )
-
-        c.execute(
-            "INSERT INTO wheel_spins(user_id,sector,prize_label,prize_kind,prize_value,"
-            "cost,created_at) VALUES(?,?,?,?,?,?,?)",
-            (uid, sector, str(prize["label"])[:40], str(prize["kind"]),
-             int(prize["value"]), cost, stamp),
-        )
-        c.commit()
-        return True, "", {
-            "prize": prize,
-            "sector": sector,
-            "prizes": prizes,
-            "coupon_code": coupon_code,
-            "balance": balance,
-            "cost": cost,
-        }
-
-    except INTEGRITY_ERRORS:
-        c.rollback()
-        return False, "چرخش ثبت نشد؛ دوباره تلاش کن.", {}
-    except Exception:
-        c.rollback()
-        log.exception("wheel spin failed uid=%s", uid)
-        return False, "خطای موقت در چرخش گردونه؛ دوباره تلاش کن.", {}
-    finally:
-        c.close()
-
-
-def wheel_stats() -> dict[str, Any]:
-    """Owner-facing numbers: how many spins, and what they have paid out."""
-    with db() as c:
-        row = c.execute(
-            "SELECT COUNT(*) AS spins, "
-            "COALESCE(SUM(CASE WHEN prize_kind='wallet' THEN prize_value ELSE 0 END),0) AS paid, "
-            "COALESCE(SUM(cost),0) AS charged, "
-            "COUNT(DISTINCT user_id) AS players "
-            "FROM wheel_spins"
-        ).fetchone()
-    return {
-        "spins": int(row["spins"] or 0),
-        "paid": int(row["paid"] or 0),
-        "charged": int(row["charged"] or 0),
-        "players": int(row["players"] or 0),
-    }
+# Feature persistence extracted into zankode/features/*; re-exported here so
+# every existing `from .storage import *` call site keeps working unchanged.
+from .features.ticket_store import *          # noqa: E402,F401,F403
+from .features.coupon_store import *          # noqa: E402,F401,F403
+from .features.wheel_store import *           # noqa: E402,F401,F403
