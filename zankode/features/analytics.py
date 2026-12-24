@@ -88,11 +88,11 @@ def analytics_snapshot(days: int = 30) -> dict[str, Any]:
         ).fetchone()[0] or 0)
         repeat_buyers = int(c.execute(
             "SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status=? "
-            "GROUP BY user_id HAVING COUNT(*)>=2)", (COMPLETED,)
+            "GROUP BY user_id HAVING COUNT(*)>=2) repeat_buyers", (COMPLETED,)
         ).fetchone()[0] or 0)
         churned = int(c.execute(
             "SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status=? "
-            "GROUP BY user_id HAVING MAX(completed_at)<?)",
+            "GROUP BY user_id HAVING MAX(completed_at)<?) churned",
             (COMPLETED, churn_cut),
         ).fetchone()[0] or 0)
 

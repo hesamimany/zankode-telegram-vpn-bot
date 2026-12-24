@@ -1883,7 +1883,7 @@ def dashboard_metrics() -> dict[str, Any]:
         rev7 = int(c.execute("SELECT COALESCE(SUM(final_amount),0) FROM orders WHERE status=? AND completed_at>=?", (COMPLETED, d7)).fetchone()[0])
         rev30 = int(c.execute("SELECT COALESCE(SUM(final_amount),0) FROM orders WHERE status=? AND completed_at>=?", (COMPLETED, d30)).fetchone()[0])
         repeat = int(c.execute(
-            "SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status=? GROUP BY user_id HAVING COUNT(*)>=2)", (COMPLETED,)
+            "SELECT COUNT(*) FROM (SELECT user_id FROM orders WHERE status=? GROUP BY user_id HAVING COUNT(*)>=2) repeat_buyers", (COMPLETED,)
         ).fetchone()[0])
         buyers = int(c.execute("SELECT COUNT(DISTINCT user_id) FROM orders WHERE status=?", (COMPLETED,)).fetchone()[0])
         active = int(c.execute(
@@ -3646,7 +3646,7 @@ def count_pending_wallet_topups() -> int:
 def count_buyers() -> int:
     with db() as c:
         return int(c.execute(
-            "SELECT COUNT(*) FROM (SELECT 1 FROM orders WHERE status=? GROUP BY user_id)",
+            "SELECT COUNT(*) FROM (SELECT 1 FROM orders WHERE status=? GROUP BY user_id) buyers",
             (COMPLETED,),
         ).fetchone()[0])
 
@@ -4293,7 +4293,7 @@ def cancel_old_unpaid_orders() -> list[dict[str, Any]]:
                     ).rowcount
                     if deleted:
                         c.execute(
-                            "UPDATE coupons SET used_count=MAX(used_count-1,0) WHERE id=?",
+                            "UPDATE coupons SET used_count=CASE WHEN used_count>0 THEN used_count-1 ELSE 0 END WHERE id=?",
                             (cp["id"],)
                         )
                     c.execute(
