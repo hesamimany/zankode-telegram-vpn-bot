@@ -737,6 +737,16 @@ def init_db():
         # general ('all') so nothing changes for codes created before this.
         ensure_column(c, "coupons", "scope_type", "TEXT NOT NULL DEFAULT 'all'")
         ensure_column(c, "coupons", "scope_id", "INTEGER NOT NULL DEFAULT 0")
+
+        # Versioned migrations must run before the legacy data backfills below:
+        # they add columns/tables those UPDATEs now touch (e.g.
+        # orders.expiry_remind_stage), and an existing database with completed
+        # rows would otherwise fail with "column does not exist".
+        from .migrations import apply_migrations
+        applied = apply_migrations(c)
+        if applied:
+            log.info("applied schema migrations: %s", ",".join(str(v) for v in applied))
+
         c.execute(
             "CREATE INDEX IF NOT EXISTS idx_wheel_spins_user "
             "ON wheel_spins(user_id,created_at)"
@@ -960,12 +970,6 @@ def init_db():
 
         # Two-level catalog: existing plans become one product each.
         _backfill_products(c)
-
-        # Versioned migrations for everything added after the v1 baseline.
-        from .migrations import apply_migrations
-        applied = apply_migrations(c)
-        if applied:
-            log.info("applied schema migrations: %s", ",".join(str(v) for v in applied))
 
     try:
         if os.name != "nt":

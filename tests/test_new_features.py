@@ -775,3 +775,24 @@ class UserFeatureCallbackTests(_AsyncDBBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LegacyDatabaseUpgradeTests(_DBBase):
+    def test_init_db_upgrades_old_database_with_completed_orders(self):
+        """Regression: legacy backfills must run after new columns are added."""
+        plan = _make_plan(price=1000)
+        oid = storage.create_order(501, storage.get_plan(plan))
+        _complete_order(oid)
+        # Simulate a database created before this release: drop a column added
+        # by migration v2 and forget that v2..v8 ran.
+        with storage.db() as c:
+            cols = c.table_columns("orders")
+            self.assertIn("expiry_remind_stage", cols)
+            c.execute("ALTER TABLE orders DROP COLUMN expiry_remind_stage")
+            c.execute("DELETE FROM schema_migrations WHERE version>=2")
+        storage.init_db()                       # would previously crash
+        with storage.db() as c:
+            cols = c.table_columns("orders")
+            applied = migrations.applied_versions(c)
+        self.assertIn("expiry_remind_stage", cols)
+        self.assertEqual(applied, set(range(1, migrations.LATEST_VERSION + 1)))
