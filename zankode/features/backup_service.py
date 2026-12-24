@@ -62,7 +62,7 @@ def _dump_postgres_backup() -> tuple[str, str]:
     """
     import zipfile
 
-    from .db import connect as _connect
+    from ..db import connect as _connect
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     fd, path = tempfile.mkstemp(prefix="shop_", suffix=".zip")

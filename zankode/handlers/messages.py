@@ -1195,8 +1195,8 @@ async def admin_action(update, context, a) -> bool:
         for cp in result["coupons"][:5]:
             lines.append(f"\n🎟 کد: <code>{esc(cp['code'])}</code> • استفاده {cp['used_count']}/{cp['max_uses'] or '∞'}")
             buttons.append([InlineKeyboardButton(f"🎟 {cp['code']}",callback_data=f"a:coupon:{cp['id']}")])
-        for cfg in result["configs"][:5]:
-            lines.append(f"\n🔐 {esc(cfg['plan_title'] or 'کانفیگ')} • {esc(cfg['status'])} • <code>{esc(_config_preview(cfg['config'],70))}</code>")
+        for item in result["configs"][:5]:
+            lines.append(f"\n🔐 {esc(item['plan_title'] or 'کانفیگ')} • {esc(item['status'])} • <code>{esc(_config_preview(item['config'],70))}</code>")
         if len(lines)==1: lines.append("\nنتیجه‌ای پیدا نشد.")
         buttons.append([InlineKeyboardButton("🛡 پنل",callback_data="a:panel")])
         await m.reply_text(premium_html("\n".join(lines)),parse_mode="HTML",reply_markup=InlineKeyboardMarkup(buttons[:16]))
