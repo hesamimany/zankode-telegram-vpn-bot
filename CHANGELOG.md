@@ -22,6 +22,14 @@
 - **Observability**: heartbeat file written by the operations loop, `python -m zankode.health` Docker HEALTHCHECK, correlation ids in logs, and an admin **🩺 وضعیت سیستم** screen showing DB/migrations, heartbeat age, last backup, 3X-UI and crypto status.
 - `a:lifeset` / `a:loyalty` / `a:backupset` / `a:portalset` admin settings screens for the new knobs.
 - `tests/test_new_features.py` (29 tests: migrations, settings validation, i18n, expiry stages, auto-renew, usage/quota, campaigns, analytics, support quality, loyalty, portal, backups, observability, offloading, split re-exports) and `tests/test_admin_roles.py` now scans every handler module for unmapped callbacks.
+- **Free test bound to a product category + landing page**: the admin test page
+  gained a **🗂 دسته محصول تست** picker (`test_category_id`, `0` = unbound). The
+  main-menu button now carries only the category name (`اکانت تست — <دسته>`);
+  pressing it opens a landing page (`u:test`) showing the category, its active
+  products/plans (title, description, price, duration, quota) and the test
+  quota/duration, with **🎁 دریافت اکانت تست** (`u:testclaim`) issuing the test
+  and a shortcut to the category's plans. The test-traffic prompt now spells out
+  binary units (1 GB = 1024 MB) and MB input (`100M` for 100 MB).
 - **Product-specific discount codes** (`coupons.scope_type` / `scope_id`):
   codes can now be scoped to a category (`category`), a product (`product`), or
   a single plan variant (`plan`); existing codes stay general (`all`). The

@@ -97,6 +97,7 @@ DEFAULTS = {
     "test_xui_traffic_gb": "1",
     "test_xui_days": "1",
     "test_xui_ip_limit": "1",
+    "test_category_id": "0",
     "crypto_enabled": "0",
     "crypto_chains": "tron",
     "crypto_usdt_toman": "0",
