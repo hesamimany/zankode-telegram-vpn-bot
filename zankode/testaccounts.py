@@ -185,6 +185,14 @@ async def issue_test(xui, uid: int, bot=None):
     total_bytes = int(test_traffic_gb() * 1024 ** 3)
     expiry_ms = int((time.time() + test_days() * 86400) * 1000)
 
+    # After an admin reset the panel client `test-<uid>` still exists; its old
+    # usage must be wiped so the new test really starts with the full quota.
+    reused = None
+    try:
+        reused = await xui.get_client_optional(email)
+    except Exception:
+        reused = None
+
     try:
         provisioned = await xui.create_client(
             email=email,
@@ -219,6 +227,12 @@ async def issue_test(xui, uid: int, bot=None):
             log.warning("could not repair existing test client %s: %s", email, exc2)
             return False, f"provision_failed:{str(exc2)[:120]}"
         provisioned = existing
+
+    if reused is not None:
+        try:
+            await xui.reset_traffic(email)
+        except Exception as exc:
+            log.warning("could not reset traffic for reused test client %s: %s", email, exc)
 
     sub_id = str(getattr(provisioned, "sub_id", "") or "")
     if not sub_id and isinstance(provisioned, dict):

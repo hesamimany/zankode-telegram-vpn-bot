@@ -342,6 +342,57 @@ class CategoryBindingTests(unittest.IsolatedAsyncioTestCase):
         _, edit = await self._call_admin("a:test")
         self.assertIn("سرور آلمان", edit.await_args.args[1])
 
+    async def test_admin_reset_all_claims_clears_everything_after_confirmation(self):
+        self._seed_bound_category()
+        storage.record_test_claim_xui(700, email="test-700", sub_id="s1", config_text="cfg-old")
+        storage.ensure_test_review(700, "suspicious")
+        storage.set_test_review_required(700, True, "suspicious")
+        self.assertEqual(storage.count_test_claims(), 1)
+
+        _, edit = await self._call_admin("a:set:testreset")
+        kb = edit.await_args.args[2]
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("a:set:testresetok", callbacks)
+        # The confirm screen alone must not wipe anything.
+        self.assertIsNotNone(storage.get_test_claim(700))
+
+        _, edit = await self._call_admin("a:set:testresetok")
+        self.assertIsNone(storage.get_test_claim(700))
+        self.assertIsNone(storage.get_test_review(700))
+        self.assertEqual(int(storage.get_user(700)["test_review_required"] or 0), 0)
+        self.assertEqual(storage.count_test_claims(), 0)
+        self.assertIn("تست‌گرفته‌ها", edit.await_args.args[1])
+
+    async def test_reset_keeps_inventory_stock_untouched(self):
+        storage.add_test_stock(["CONFIG-A", "CONFIG-B"])
+        storage.set_setting("test_mode", "inventory")
+        self.assertEqual(storage.pop_test_stock_for_user(700), "CONFIG-A")
+        self.assertEqual(storage.test_stock_count(), 1)
+        result = storage.reset_all_test_claims()
+        self.assertEqual(result["claims"], 1)
+        self.assertEqual(storage.test_stock_count(), 1)   # delivered config is not recycled
+
+    def test_reclaim_after_reset_resets_reused_panel_client_traffic(self):
+        import asyncio
+        xui = MagicMock()
+        xui.get_client_optional = AsyncMock(return_value={"client": {"email": "test-12"}})
+        provisioned = MagicMock()
+        provisioned.sub_id = "sub"
+        xui.create_client = AsyncMock(return_value=provisioned)
+        xui.delivery_credential = AsyncMock(return_value="vless://x")
+        xui.reset_traffic = AsyncMock(return_value={"success": True})
+        s = lambda k, d="": {"test_mode": "xui", "test_xui_inbound_ids": "2",
+                             "test_xui_traffic_gb": "1", "test_xui_days": "1",
+                             "test_xui_ip_limit": "1"}.get(k, d)
+        with patch.object(ta, "get_test_claim", return_value=None), \
+             patch.object(ta, "test_ready", return_value=(True, "")), \
+             patch.object(ta, "setting", side_effect=s), \
+             patch.object(ta, "audit"), \
+             patch.object(ta, "record_test_claim_xui"):
+            ok, _ = asyncio.run(ta.issue_test(xui, 12))
+        self.assertTrue(ok)
+        xui.reset_traffic.assert_awaited_once_with("test-12")
+
 
 if __name__ == "__main__":
     unittest.main()

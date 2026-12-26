@@ -2423,6 +2423,18 @@ async def admin_callback(q, context, data: str):
         await render_test_settings(q)
         return
 
+    if data == "a:set:testreset":
+        await render_test_reset_confirm(q)
+        return
+
+    if data == "a:set:testresetok":
+        result = reset_all_test_claims()
+        audit(aid, "test_claims_reset",
+              f"claims={result['claims']};reviews={result['reviews']};flags={result['flags']}")
+        await answer(q, "تست همه کاربران بازنشانی شد.")
+        await render_test_settings(q)
+        return
+
     if data == "a:set:testcat":
         await render_test_category_picker(q)
         return
