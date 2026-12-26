@@ -2037,6 +2037,7 @@ async def render_test_settings(q):
         )
 
     status = "آماده ✅" if ok else f"غیرفعال ⛔ — {esc(reason)}"
+    claims_n = count_test_claims()
     rows = [
         [InlineKeyboardButton(
             "⛔ خاموش کردن تست" if enabled else "✅ روشن کردن تست",
@@ -2054,6 +2055,7 @@ async def render_test_settings(q):
     else:
         rows += [[InlineKeyboardButton("⚡ موجودی تست", callback_data="a:set:teststock")]]
     rows.append([InlineKeyboardButton("🗂 دسته محصول تست", callback_data="a:set:testcat")])
+    rows.append([InlineKeyboardButton("♻️ بازنشانی تست همه کاربران", callback_data="a:set:testreset")])
     rows.append([InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")])
 
     await edit(
@@ -2061,9 +2063,29 @@ async def render_test_settings(q):
         "🧪 <b>اکانت تست</b>\n\n"
         f"وضعیت: {status}\n"
         f"🗂 دسته: <b>{esc(cat_title)}</b>\n"
+        f"👥 تست‌گرفته‌ها: <b>{claims_n}</b>\n"
         f"{mode_block}\n\n"
         "🔒 هر حساب تلگرام فقط یک بار تست می‌گیرد.",
         InlineKeyboardMarkup(rows),
+    )
+
+
+async def render_test_reset_confirm(q):
+    """Confirm wiping every user's free-test claim."""
+    claims = count_test_claims()
+    pending = pending_test_review_count()
+    await edit(
+        q,
+        "♻️ <b>بازنشانی اکانت تست همه کاربران</b>\n\n"
+        f"👥 تست‌های گرفته‌شده: <b>{claims}</b> — همه پاک می‌شوند و هر کاربر دوباره می‌تواند تست بگیرد.\n"
+        f"🛡 بررسی‌های منتظر: <b>{pending}</b> — صف بررسی و محدودیت دستی تست هم برداشته می‌شود.\n\n"
+        "⚠️ کانفیگ‌های قبلی که تحویل داده شده‌اند برنمی‌گردند و موجودی انبار تست دست‌نخورده می‌ماند.\n"
+        "در حالت 3X-UI، مصرف کلاینت تست هر کاربر موقع دریافت تست بعدی صفر می‌شود.\n\n"
+        "مطمئنی؟",
+        InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ بله، همه را بازنشانی کن", callback_data="a:set:testresetok", style="danger")],
+            [InlineKeyboardButton("↩️ انصراف", callback_data="a:test")],
+        ]),
     )
 
 

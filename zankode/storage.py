@@ -2672,6 +2672,32 @@ def record_test_claim_xui(uid: int, *, email: str, sub_id: str, config_text: str
         )
 
 
+def count_test_claims() -> int:
+    with db() as c:
+        return int(c.execute("SELECT COUNT(*) FROM test_claims").fetchone()[0])
+
+
+def reset_all_test_claims() -> dict[str, int]:
+    """Clear every test claim, review row and manual-review flag.
+
+    Every user can claim a free test again afterwards. Inventory configs that
+    were already handed out are not returned to stock, and 3x-ui test clients
+    stay on the panel; their traffic is reset the next time that user claims.
+    """
+    with db() as c:
+        claims = c.execute("DELETE FROM test_claims").rowcount
+        reviews = c.execute("DELETE FROM test_reviews").rowcount
+        flags = c.execute(
+            "UPDATE users SET test_review_required=0,test_review_reason=NULL "
+            "WHERE test_review_required=1 OR test_review_reason IS NOT NULL"
+        ).rowcount
+    return {
+        "claims": int(claims or 0),
+        "reviews": int(reviews or 0),
+        "flags": int(flags or 0),
+    }
+
+
 def pop_test_stock_for_user(uid: int) -> Optional[str]:
     """
     Issue a free test immediately. No referral or purchase is required.

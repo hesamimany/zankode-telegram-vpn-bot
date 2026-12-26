@@ -22,6 +22,13 @@
 - **Observability**: heartbeat file written by the operations loop, `python -m zankode.health` Docker HEALTHCHECK, correlation ids in logs, and an admin **🩺 وضعیت سیستم** screen showing DB/migrations, heartbeat age, last backup, 3X-UI and crypto status.
 - `a:lifeset` / `a:loyalty` / `a:backupset` / `a:portalset` admin settings screens for the new knobs.
 - `tests/test_new_features.py` (29 tests: migrations, settings validation, i18n, expiry stages, auto-renew, usage/quota, campaigns, analytics, support quality, loyalty, portal, backups, observability, offloading, split re-exports) and `tests/test_admin_roles.py` now scans every handler module for unmapped callbacks.
+- **Reset free-test accounts for all users**: the admin test page has a
+  **♻️ بازنشانی تست همه کاربران** button (confirm step `a:set:testresetok`) that
+  clears every `test_claims` row, the `test_reviews` queue and the per-user
+  `test_review_required` manual-review flag, so all users can claim a free test
+  again; delivered inventory configs are not recycled and reused 3x-ui test
+  clients get their traffic reset on the next claim. The page shows the claim
+  count.
 - **Free test bound to a product category + landing page**: the admin test page
   gained a **🗂 دسته محصول تست** picker (`test_category_id`, `0` = unbound). The
   main-menu button now carries only the category name (`اکانت تست — <دسته>`);

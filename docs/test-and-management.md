@@ -38,6 +38,15 @@ which is what actually issues the test. The **🗂 دسته محصول تست** 
 (`a:set:testcat`, `a:set:testcat:<id|0>`) in the admin test page sets
 `test_category_id`.
 
+**♻️ بازنشانی تست همه کاربران** (`a:set:testreset` → confirm `a:set:testresetok`)
+wipes every row of `test_claims` and `test_reviews` and clears
+`users.test_review_required` / `test_review_reason`, so every user can claim a
+free test again (`reset_all_test_claims()`). Inventory configs already handed
+out stay out of stock, and 3x-ui test clients stay on the panel — `issue_test`
+resets the reused `test-<uid>` client's traffic so the new claim starts with the
+full quota. The admin page shows the current claim count.
+
+
 ## 3x-ui client management
 
 **🔌 مرکز 3X-UI → 👥 مدیریت کلاینتها**
