@@ -17,8 +17,13 @@ from .config import *
 from .utils import *
 from .storage import (
     audit,
+    get_plan_category,
     get_test_claim,
+    plan_has_no_expiry,
+    plan_is_manual,
+    plans_for_product,
     pop_test_stock_for_user,
+    products_with_plans,
     record_test_claim_xui,
     setting,
     setting_on,
@@ -83,6 +88,75 @@ def test_summary() -> str:
     if test_is_xui():
         return f"{ltr(fmt_gb(test_traffic_gb()))} • {fmt_days(test_days())}"
     return "کانفیگ آماده"
+
+
+def test_category_id() -> int:
+    """Product category the free test belongs to (0 = not bound)."""
+    cid = to_int(setting("test_category_id", "0"))
+    return cid if cid and cid > 0 else 0
+
+
+def test_category():
+    """Category row the free test is attached to, or None when unset/gone."""
+    cid = test_category_id()
+    if not cid:
+        return None
+    return get_plan_category(cid)
+
+
+def test_category_title() -> str:
+    cat = test_category()
+    return str(cat["title"]) if cat else ""
+
+
+def test_plan_lines(limit: int = 12) -> list[str]:
+    """Catalog preview of the attached category: products, descriptions, plans."""
+    cat = test_category()
+    if not cat:
+        return []
+    lines: list[str] = []
+    for prod in products_with_plans(active_only=True, category_id=int(cat["id"])):
+        if len(lines) >= limit:
+            break
+        lines.append(f"🧩 <b>{esc(prod['title'])}</b>")
+        desc = str(prod["description"] or "").strip()
+        if desc:
+            lines.append(f"📝 {esc(desc)}")
+        for p in plans_for_product(int(prod["id"]), active_only=True):
+            if len(lines) >= limit:
+                break
+            name = str(p["display_title"] or p["title"] or "")
+            parts = [esc(name), money(p["price"])]
+            parts.append("♾ بدون انقضا" if plan_has_no_expiry(p) else fmt_days(p["duration_days"] or 30))
+            if not plan_is_manual(p):
+                parts.append(fmt_gb(p["xui_traffic_gb"]))
+            lines.append("• " + " • ".join(parts))
+    return lines
+
+
+def test_landing_text() -> str:
+    """The page shown after pressing the free-test button, before issuing."""
+    cat = test_category()
+    lines = ["🧪 <b>اکانت تست رایگان</b>"]
+    if cat:
+        lines.append(f"🗂 دسته: <b>{esc(cat['title'])}</b>")
+    lines.append("")
+    if test_is_xui():
+        lines += [
+            f"📊 حجم: <b>{ltr(fmt_gb(test_traffic_gb()))}</b>",
+            f"📅 مدت: <b>{fmt_days(test_days())}</b>",
+            f"📱 کاربر همزمان: <b>{test_ip_limit()}</b>",
+        ]
+    else:
+        lines.append("📦 کانفیگ آماده‌ی تست")
+    preview = test_plan_lines()
+    if preview:
+        lines += ["", "🧩 <b>پلن‌های این دسته:</b>", *preview]
+    lines += [
+        "",
+        "🔒 هر حساب تلگرام فقط یک بار می‌تواند اکانت تست بگیرد.",
+    ]
+    return premium_html("\n".join(lines))
 
 
 async def issue_test(xui, uid: int, bot=None):

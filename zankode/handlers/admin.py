@@ -2423,6 +2423,20 @@ async def admin_callback(q, context, data: str):
         await render_test_settings(q)
         return
 
+    if data == "a:set:testcat":
+        await render_test_category_picker(q)
+        return
+
+    if data.startswith("a:set:testcat:"):
+        cid = to_int(data.rsplit(":", 1)[1]) or 0
+        if cid and not get_plan_category(cid):
+            await answer(q, "دسته معتبر نیست.", True)
+            return
+        set_setting("test_category_id", str(cid if cid else 0))
+        audit(aid, "setting", f"test_category_id={cid if cid else 0}")
+        await render_test_category_picker(q)
+        return
+
     if data.startswith("a:set:"):
         k = data.rsplit(":",1)[1]
         if k == "auto":
@@ -2469,7 +2483,11 @@ async def admin_callback(q, context, data: str):
                 "lostdays": "💤 مشتری بعد از چند روز بدون خرید، از‌دست‌رفته حساب شود؟",
                 "vipmin": "👑 حداقل چند خرید موفق برای سطح VIP؟",
                 "testinbounds": "🛰 Inbound IDهای اکانت تست را بفرست (مثل <code>2,3</code>).",
-                "testtraffic": "📊 حجم اکانت تست به GB (۰ = نامحدود).",
+                "testtraffic": (
+                    "📊 حجم اکانت تست (۱ GB = ۱۰۲۴ MB).\n"
+                    "مثال: <code>100M</code> برای ۱۰۰ مگابایت، "
+                    "<code>0.5</code> برای ۵۱۲ مگابایت، <code>0</code> = نامحدود."
+                ),
                 "testdays": "📅 مدت اکانت تست به روز (مثلاً ۱ یا ۳).",
                 "testip": "📱 محدودیت IP اکانت تست (۰ = بدون محدودیت).",
                 "teststock": "⚡ کانفیگ‌های تست را بفرست؛ هر خط یک کانفیگ.",

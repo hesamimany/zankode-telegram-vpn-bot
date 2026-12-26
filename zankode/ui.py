@@ -113,11 +113,18 @@ def user_button(
     return InlineKeyboardButton(text, **kwargs)
 
 def _test_label() -> str:
+    """Category name the free test is bound to (empty when unset)."""
     try:
-        from .testaccounts import test_summary
-        return test_summary()
+        from .testaccounts import test_category_title
+        return test_category_title()
     except Exception:
-        return "کانفیگ آماده"
+        return ""
+
+
+def _test_button_title() -> str:
+    """Main-menu label: category only — quota/time live on the test page."""
+    label = _test_label()
+    return f"اکانت تست — {label}" if label else "اکانت تست"
 
 
 def home_text(uid: int, *, intro: str = "") -> str:
@@ -164,7 +171,7 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
             user_menu_button("support", support_title, callback_data="u:support", style="danger"),
         ],
         [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
-        [user_menu_button("test", f"اکانت تست ({_test_label()})", callback_data="u:test", style="primary")],
+        [user_menu_button("test", _test_button_title(), callback_data="u:test", style="primary")],
     ]
 
     # Only offered when the owner has switched the wheel on; a disabled feature

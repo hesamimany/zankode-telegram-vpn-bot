@@ -13,7 +13,8 @@ from ..forcejoin import (
     missing_channels,
 )
 from ..testaccounts import (
-    issue_test, test_is_xui, test_result_text, test_summary,
+    issue_test, test_category, test_is_xui, test_landing_text,
+    test_result_text, test_summary,
 )
 from ..xui import XUIClient
 from .. import wheel as wheelmod
@@ -92,6 +93,34 @@ async def render_wheel(q, uid: int) -> None:
         rows.append([user_button("🎡 بچرخان", callback_data="u:wspin", style="success")])
     rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="primary")])
     await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+def _test_landing_kb() -> InlineKeyboardMarkup:
+    """Buttons for the pre-claim free-test page."""
+    rows = [[user_button("🎁 دریافت اکانت تست", callback_data="u:testclaim", style="success")]]
+    cat = test_category()
+    if cat:
+        rows.append([user_button(
+            "🛍️ پلن‌های این دسته",
+            callback_data=f"u:cat:{int(cat['id'])}",
+            style="primary",
+        )])
+    rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _render_test_claim(q, old_claim) -> None:
+    await edit(
+        q,
+        f"🧪 <b>اکانت تست شما ({ltr(test_summary())})</b>\n\n"
+        "تست قبلاً برای این حساب صادر شده است:\n\n"
+        f"<code>{esc(old_claim['config_text'])}</code>\n\n"
+        "🔒 هر حساب تلگرام فقط یک بار تست دریافت می‌کند.",
+        InlineKeyboardMarkup([
+            [user_button("🛍️ خرید سرویس", callback_data="u:plans", style="success")],
+            [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
+        ]),
+    )
 
 
 async def user_callback(q, context, data: str):
@@ -334,17 +363,15 @@ async def user_callback(q, context, data: str):
     if data == "u:test":
         old_claim = get_test_claim(uid)
         if old_claim:
-            await edit(
-                q,
-                f"🧪 <b>اکانت تست شما ({ltr(test_summary())})</b>\n\n"
-                "تست قبلاً برای این حساب صادر شده است:\n\n"
-                f"<code>{esc(old_claim['config_text'])}</code>\n\n"
-                "🔒 هر حساب تلگرام فقط یک بار تست دریافت می‌کند.",
-                InlineKeyboardMarkup([
-                    [user_button("🛍️ خرید سرویس", callback_data="u:plans", style="success")],
-                    [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
-                ])
-            )
+            await _render_test_claim(q, old_claim)
+            return
+        await edit(q, test_landing_text(), _test_landing_kb())
+        return
+
+    if data == "u:testclaim":
+        old_claim = get_test_claim(uid)
+        if old_claim:
+            await _render_test_claim(q, old_claim)
             return
 
         review = get_test_review(uid)

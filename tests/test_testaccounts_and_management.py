@@ -1,11 +1,18 @@
 # -*- coding: utf-8 -*-
 """Tests for the configurable test account and 3x-ui client management."""
 
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from zankode import testaccounts as ta
 from zankode import xuimanage as xm
+from zankode import storage, ui
+from zankode.handlers import admin as admin_handlers
+from zankode.handlers import admin_views as admin_views_mod
+from zankode.handlers import user as user_handlers
 
 
 class TestModeTests(unittest.TestCase):
@@ -196,6 +203,144 @@ class CallbackTokenTests(unittest.TestCase):
         self.assertEqual(ua.email_for(tok), email)
         cb = f"a:xuiv:{tok}"
         self.assertLessEqual(len(cb.encode()), 64, "callback_data must fit 64 bytes")
+
+
+class CategoryBindingTests(unittest.IsolatedAsyncioTestCase):
+    """The free test can be bound to a product category: menu label + landing page."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_db = storage.DB_PATH
+        self.old_admin = storage.ADMIN_USER_ID
+        storage.DB_PATH = Path(self.tmp.name) / "testcat.db"
+        storage.init_db()
+        storage.ADMIN_USER_ID = 9001
+        storage.invalidate_role_cache()
+        storage.upsert_user(SimpleNamespace(id=700, username="u700",
+                                            full_name="User 700"))
+
+    async def asyncTearDown(self):
+        storage.DB_PATH = self.old_db
+        storage.ADMIN_USER_ID = self.old_admin
+        storage.invalidate_role_cache()
+        self.tmp.cleanup()
+
+    def _xui_plan(self, product_id, title="۱ ماهه", *, price=120000,
+                  traffic_gb=1, days=30):
+        with storage.db() as c:
+            n = storage.now()
+            return int(c.execute(
+                "INSERT INTO plans(title,price,description,duration_days,xui_traffic_gb,"
+                "provision_mode,product_id,is_active,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,1,?,?)",
+                (title, price, "", days, traffic_gb, "xui", int(product_id), n, n),
+            ).lastrowid)
+
+    def _seed_bound_category(self):
+        cid = storage.create_plan_category("سرور آلمان")
+        pid = storage.create_product("VPN آلمان", category_id=cid, kind="vpn",
+                                     description="سرور پرسرعت آلمان")
+        self._xui_plan(pid, "یک ماهه", price=120000, traffic_gb=1, days=30)
+        storage.set_setting("test_category_id", str(cid))
+        storage.set_setting("test_mode", "xui")
+        storage.set_setting("test_xui_traffic_gb", "%.10g" % ta.parse_size_gb("100M"))
+        storage.set_setting("test_xui_days", "1")
+        storage.set_setting("test_xui_inbound_ids", "2")
+        return cid, pid
+
+    def test_unbound_test_button_has_no_category_or_quota(self):
+        self.assertEqual(ta.test_category_title(), "")
+        self.assertEqual(ui._test_button_title(), "اکانت تست")
+        self.assertNotIn("دسته", ta.test_landing_text())
+
+    def test_bound_category_drives_button_and_landing_page(self):
+        cid, pid = self._seed_bound_category()
+        self.assertEqual(ta.test_category_title(), "سرور آلمان")
+        label = ui._test_button_title()
+        self.assertEqual(label, "اکانت تست — سرور آلمان")
+        self.assertNotIn("MB", label)
+        self.assertNotIn("روز", label)
+
+        text = ta.test_landing_text()
+        self.assertIn("سرور آلمان", text)
+        self.assertIn("VPN آلمان", text)
+        self.assertIn("سرور پرسرعت آلمان", text)
+        self.assertIn("100 MB", text)
+        self.assertIn("1 روز", text)
+
+        kb = user_handlers._test_landing_kb()
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("u:testclaim", callbacks)
+        self.assertIn(f"u:cat:{cid}", callbacks)
+
+    async def _call_user(self, uid, data):
+        q = SimpleNamespace(from_user=SimpleNamespace(id=uid),
+                            message=SimpleNamespace(), data=data)
+        answer = AsyncMock()
+        edit = AsyncMock()
+        with patch.object(user_handlers, "answer", answer), \
+                patch.object(user_handlers, "edit", edit):
+            await user_handlers.user_callback(
+                q,
+                SimpleNamespace(bot=AsyncMock(), application=SimpleNamespace(bot_data={})),
+                data,
+            )
+        return answer, edit
+
+    async def _call_admin(self, data):
+        q = SimpleNamespace(from_user=SimpleNamespace(id=9001), message=SimpleNamespace())
+        answer = AsyncMock()
+        edit = AsyncMock()
+        with patch.object(admin_handlers, "answer", answer), \
+                patch.object(admin_handlers, "edit", edit), \
+                patch.object(admin_views_mod, "answer", answer), \
+                patch.object(admin_views_mod, "edit", edit):
+            await admin_handlers.admin_callback(
+                q,
+                SimpleNamespace(bot=AsyncMock(), application=SimpleNamespace(bot_data={})),
+                data,
+            )
+        return answer, edit
+
+    async def test_u_test_opens_landing_and_u_testclaim_issues(self):
+        cid, _ = self._seed_bound_category()
+
+        _, edit = await self._call_user(700, "u:test")
+        text = edit.await_args.args[1]
+        kb = edit.await_args.args[2]
+        self.assertIn("سرور آلمان", text)
+        self.assertIn("100 MB", text)
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("u:testclaim", callbacks)
+        self.assertIn(f"u:cat:{cid}", callbacks)
+
+        with patch.object(user_handlers, "issue_test",
+                          AsyncMock(return_value=(True, "vless://test"))):
+            _, edit = await self._call_user(700, "u:testclaim")
+        issued = edit.await_args.args[1]
+        self.assertIn("vless://test", issued)
+
+    async def test_admin_category_picker_sets_and_clears_binding(self):
+        cid, _ = self._seed_bound_category()
+
+        _, edit = await self._call_admin("a:set:testcat")
+        kb = edit.await_args.args[2]
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"a:set:testcat:{cid}", callbacks)
+        self.assertIn("a:set:testcat:0", callbacks)
+
+        _, edit = await self._call_admin("a:set:testcat:0")
+        self.assertEqual(storage.setting("test_category_id", "0"), "0")
+
+        await self._call_admin(f"a:set:testcat:{cid}")
+        self.assertEqual(storage.setting("test_category_id", "0"), str(cid))
+
+        answer, _ = await self._call_admin("a:set:testcat:99999")
+        answer.assert_awaited()
+        self.assertEqual(storage.setting("test_category_id", "0"), str(cid))
+
+        _, edit = await self._call_admin("a:test")
+        self.assertIn("سرور آلمان", edit.await_args.args[1])
 
 
 if __name__ == "__main__":

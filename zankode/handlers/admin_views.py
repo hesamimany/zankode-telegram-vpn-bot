@@ -2011,13 +2011,14 @@ async def render_force_join(q):
 async def render_test_settings(q):
     """Dedicated settings page for the free test account."""
     from ..testaccounts import (
-        test_days, test_enabled, test_inbound_ids, test_ip_limit,
-        test_is_xui, test_ready, test_traffic_gb,
+        test_category_title, test_days, test_enabled, test_inbound_ids,
+        test_ip_limit, test_is_xui, test_ready, test_traffic_gb,
     )
 
     enabled = test_enabled()
     xui = test_is_xui()
     ok, reason = test_ready()
+    cat_title = test_category_title() or "—"
 
     if xui:
         inb = test_inbound_ids()
@@ -2052,14 +2053,44 @@ async def render_test_settings(q):
         ]
     else:
         rows += [[InlineKeyboardButton("⚡ موجودی تست", callback_data="a:set:teststock")]]
+    rows.append([InlineKeyboardButton("🗂 دسته محصول تست", callback_data="a:set:testcat")])
     rows.append([InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")])
 
     await edit(
         q,
         "🧪 <b>اکانت تست</b>\n\n"
         f"وضعیت: {status}\n"
+        f"🗂 دسته: <b>{esc(cat_title)}</b>\n"
         f"{mode_block}\n\n"
         "🔒 هر حساب تلگرام فقط یک بار تست می‌گیرد.",
+        InlineKeyboardMarkup(rows),
+    )
+
+
+async def render_test_category_picker(q):
+    """Pick the product category the free test belongs to."""
+    from ..testaccounts import test_category_id
+
+    cur = test_category_id()
+    rows = []
+    for cat in list_plan_categories():
+        cid = int(cat["id"])
+        mark = "✅ " if cid == cur else ""
+        off = " ⛔" if not int(cat["is_active"] or 0) else ""
+        rows.append([InlineKeyboardButton(
+            f"{mark}🗂 {cat['title']}{off}",
+            callback_data=f"a:set:testcat:{cid}",
+        )])
+    rows.append([InlineKeyboardButton(
+        "🚫 بدون دسته" + (" ✅" if not cur else ""),
+        callback_data="a:set:testcat:0",
+    )])
+    rows.append([InlineKeyboardButton("🔙 اکانت تست", callback_data="a:test")])
+    await edit(
+        q,
+        "🗂 <b>دسته محصول اکانت تست</b>\n\n"
+        "دسته‌ای که این اکانت تست به آن تعلق دارد را انتخاب کن.\n"
+        "نام همین دسته روی دکمه‌ی تست در منوی کاربر و در صفحه‌ی تست نمایش داده می‌شود.",
         InlineKeyboardMarkup(rows),
     )
 

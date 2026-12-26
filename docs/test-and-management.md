@@ -18,6 +18,7 @@ that mirrors how paid plans already work.
 | `test_xui_traffic_gb` | number or `500M`, `0` = unlimited | real quota |
 | `test_xui_days` | number or `12h`, > 0 | real expiry |
 | `test_xui_ip_limit` | integer, `0` = no limit | concurrent IPs |
+| `test_category_id` | category id, `0` = unbound | product category the test belongs to |
 
 - **`inventory`** (default) keeps upstream behaviour: pop a config from stock.
 - **`xui`** creates a real client via the Clients API (`test-<telegram_id>`),
@@ -28,8 +29,14 @@ The one-per-Telegram-ID rule is unchanged and applies to both modes
 (`test_claims`). In `xui` mode the claim row also records `client_email`,
 `sub_id` and `mode`, added by migration so existing databases upgrade cleanly.
 
-The user-facing button label reflects the active mode, e.g.
-`اکانت تست (1 GB • 1 روز)`.
+The user-facing button label carries only the bound category, e.g.
+`اکانت تست — سرور آلمان` (or plain `اکانت تست` when unbound). Quota and
+duration live on the landing page: pressing the button opens `u:test` with the
+category, its active products/plans (title, description, price, duration,
+quota) and the test quota/duration, plus **🎁 دریافت اکانت تست** (`u:testclaim`)
+which is what actually issues the test. The **🗂 دسته محصول تست** picker
+(`a:set:testcat`, `a:set:testcat:<id|0>`) in the admin test page sets
+`test_category_id`.
 
 ## 3x-ui client management
 

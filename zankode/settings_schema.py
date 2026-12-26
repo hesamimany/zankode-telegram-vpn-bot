@@ -85,6 +85,7 @@ SCHEMA: dict[str, SettingSpec] = {
     "test_xui_traffic_gb": _f("1", 0, 100000),
     "test_xui_days": _f("1", 0.01, 36500),
     "test_xui_ip_limit": _i("1", 0, 1000),
+    "test_category_id": _i("0", 0, 10_000_000),
     # customers / VIP
     "lost_customer_days": _i("60", 1, 3650),
     "vip_min_purchases": _i("8", 1, 3650),
