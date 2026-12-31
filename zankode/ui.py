@@ -1130,8 +1130,15 @@ def _ticket_time(value) -> str:
     raw = str(value or "")
     return raw[11:16] if len(raw) >= 16 else ""
 
-def ticket_category_text(t) -> str:
-    return TICKET_CATEGORIES.get(str(t["category"] or "other"), TICKET_CATEGORIES["other"])
+def ticket_category_text(t, uid: int = 0) -> str:
+    key = str(t["category"] or "other") if t is not None else "other"
+    if uid:
+        from .i18n import CATALOG, t_user
+
+        name = f"ticket_cat.{key}"
+        if any(name in CATALOG[code] for code in CATALOG):
+            return t_user(uid, name)
+    return TICKET_CATEGORIES.get(key, TICKET_CATEGORIES["other"])
 
 def ticket_priority_text(t) -> str:
     key = str(t["priority"] or "normal")
@@ -1150,8 +1157,15 @@ def status_label(status: str, uid: int = 0) -> str:
     return STATUS.get(key, key)
 
 
-def ticket_status_text(t) -> str:
-    return TICKET_STATUS_LABELS.get(str(t["status"] or "open"), "باز")
+def ticket_status_text(t, uid: int = 0) -> str:
+    key = str(t["status"] or "open")
+    if uid:
+        from .i18n import CATALOG, t_user
+
+        name = f"ticket_status.{key}"
+        if any(name in CATALOG[code] for code in CATALOG):
+            return t_user(uid, name)
+    return TICKET_STATUS_LABELS.get(key, "باز")
 
 def ticket_age_badge(t, *, now_dt=None) -> str:
     """``⏳ 2h`` for an open ticket nobody has claimed yet ("" otherwise)."""
@@ -1248,28 +1262,47 @@ def ticket_stats_line() -> str:
         line += f" • رضایت: <b>⭐ {s['avg_rating']}</b> ({s['rated']} نظر)"
     return line
 
-def ticket_category_kb() -> InlineKeyboardMarkup:
+def ticket_category_kb(uid: int = 0) -> InlineKeyboardMarkup:
+    from .i18n import t_user
+
     rows = [
-        [user_button(f"🏷 {label}", callback_data=f"u:tnew:{key}", style="primary")]
+        [user_button(
+            f"🏷 {t_user(uid, f'ticket_cat.{key}') if uid else label}",
+            callback_data=f"u:tnew:{key}",
+            style="primary",
+        )]
         for key, label in TICKET_CATEGORIES.items()
     ]
-    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    rows.append([user_menu_button("home", t_user(uid, "btn.home") if uid else "منوی اصلی", callback_data="u:home", style="danger")])
     return InlineKeyboardMarkup(rows)
 
-def support_hub_kb(t, unread: int = 0) -> InlineKeyboardMarkup:
+def support_hub_kb(t, unread: int = 0, uid: int = 0) -> InlineKeyboardMarkup:
+    from .i18n import t_user
+
+    defaults = {
+        "btn.continue_chat": "💬 ادامه گفتگو",
+        "btn.view_chat": "📄 مشاهده گفتگو",
+        "btn.view_chat_count": "📄 مشاهده گفتگو ({count})",
+        "btn.new_ticket": "🎫 ثبت تیکت جدید",
+        "btn.home": "منوی اصلی",
+    }
+
+    def lab(key: str, **kw) -> str:
+        return t_user(uid, key, **kw) if uid else defaults[key].format(**kw)
+
     if t:
         rows = [[user_button(
-            "💬 ادامه گفتگو", callback_data=f"u:tsend:{t['id']}", style="success",
+            lab("btn.continue_chat"), callback_data=f"u:tsend:{t['id']}", style="success",
             icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
         )]]
-        label = f"📄 مشاهده گفتگو ({unread})" if unread else "📄 مشاهده گفتگو"
+        label = lab("btn.view_chat_count", count=unread) if unread else lab("btn.view_chat")
         rows.append([user_button(label, callback_data=f"u:ticket:{t['id']}", style="primary")])
     else:
         rows = [[user_button(
-            "🎫 ثبت تیکت جدید", callback_data="u:tnew:other", style="success",
+            lab("btn.new_ticket"), callback_data="u:tnew:other", style="success",
             icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
         )]]
-    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+    rows.append([user_menu_button("home", lab("btn.home"), callback_data="u:home", style="danger")])
     return InlineKeyboardMarkup(rows)
 
 def ticket_thread_kb(t) -> InlineKeyboardMarkup:

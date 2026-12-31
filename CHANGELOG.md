@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.14 — 2026-12-31
+
+### Changed
+- **Support hub localized** (`support.*`, `ticket_cat.*`, `ticket_status.*`, `btn.*` keys): the support header, open-ticket summary, category picker, hub buttons and ticket category/status labels follow the customer's language (`ui.ticket_category_text(t, uid)`, `ui.ticket_status_text(t, uid)`, `ticket_category_kb(uid)`, `support_hub_kb(t, unread, uid)`).
+- **Monolith sweep, slice 5**: admin analytics queries (`segment_user_ids`, `segment_rows`, `notification_counts`, `fraud_candidates`, `dashboard_metrics`, `daily_revenue`) moved to `features/analytics_store.py`, re-exported from `storage`.
+
 ## 2.2.13 — 2026-12-31
 
 ### Changed
