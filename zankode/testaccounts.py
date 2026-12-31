@@ -194,6 +194,12 @@ async def issue_test(xui, uid: int, bot=None):
         reused = None
 
     try:
+        from .services import xui_test_client_comment
+
+        test_comment = xui_test_client_comment(int(uid))
+    except Exception:
+        test_comment = "free test account"
+    try:
         provisioned = await xui.create_client(
             email=email,
             inbound_ids=inbound_ids,
@@ -201,7 +207,7 @@ async def issue_test(xui, uid: int, bot=None):
             expiry_ms=expiry_ms,
             limit_ip=test_ip_limit(),
             tg_id=int(uid),
-            comment="free test account",
+            comment=test_comment,
         )
     except Exception as exc:                    # XUIError and transport errors
         # A previous attempt may have created the panel client but failed to
@@ -221,6 +227,8 @@ async def issue_test(xui, uid: int, bot=None):
                 totalGB=total_bytes,
                 expiryTime=expiry_ms,
                 limitIp=test_ip_limit(),
+                tgId=int(uid),
+                comment=test_comment,
                 enable=True,
             )
         except Exception as exc2:

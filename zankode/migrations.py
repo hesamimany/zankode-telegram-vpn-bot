@@ -170,6 +170,12 @@ def _v8_portal_touch(c) -> None:
     _ensure_column(c, "portal_tokens", "last_viewed_at", "TEXT")
 
 
+# ---- v9: customer-named services -------------------------------------------
+
+def _v9_service_alias(c) -> None:
+    _ensure_column(c, "orders", "service_alias", "TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[Migration] = [
     (2, "lifecycle_auto_renew_usage", _v2_lifecycle),
     (3, "loyalty_program", _v3_loyalty),
@@ -178,6 +184,7 @@ MIGRATIONS: list[Migration] = [
     (6, "config_portal_tokens", _v6_portal),
     (7, "backup_runs", _v7_backup_runs),
     (8, "portal_last_viewed", _v8_portal_touch),
+    (9, "service_alias", _v9_service_alias),
 ]
 
 BASELINE_VERSION = 1
