@@ -15,6 +15,7 @@ the old credential).
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import timedelta
 from typing import Optional
@@ -28,6 +29,8 @@ from ..storage import (
     xui_service_for_order,
 )
 from ..utils import iran_now, now, parse_db_dt
+
+log = logging.getLogger("zankode-vpn")
 
 RESET_WINDOW_HOURS = 24
 RESET_ACTION = "svc_reset"
@@ -101,6 +104,7 @@ async def reset_service_link(order_id: int, actor_uid: int) -> tuple[bool, str]:
             return False, "ارتباط با پنل تنظیم نشده است؛ لینک قبلی تغییر نکرد."
         await xui.update_client(email, uuid=new_uuid)
     except Exception:
+        log.warning("service reset failed order=%s", root_id, exc_info=True)
         return False, "ارتباط با پنل برقرار نشد؛ لینک قبلی دست‌نخورده است. کمی بعد دوباره تلاش کن."
 
     try:

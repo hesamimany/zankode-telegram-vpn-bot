@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.6 — 2026-12-31
+
+### Fixed
+- **3X-UI client edits failed on panels that return the row `id` as a number**: `XUIClient.update_client()` now sends `id` as a string, matching the Go payload (`cannot unmarshal number into ... clientPayloadWithHwid.id of type string`). This broke the customer link reset (`u:svcreset`) and would have broken renewal/alias re-stamps on such a panel.
+- **`/start` no longer auto-detects the language for admin accounts**: the owner and admins follow the shop-wide `ui_language` (and the release digest language) unless they pick a language from 🌐 زبان, so an English Telegram client no longer switches the owner to English.
+- Link-reset failures now log the panel error instead of returning silently.
+
 ## 2.2.5 — 2026-12-31
 
 ### Changed
