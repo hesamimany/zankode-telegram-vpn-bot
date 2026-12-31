@@ -123,6 +123,12 @@ async def _render_test_claim(q, old_claim) -> None:
     )
 
 
+def _is_invoice_month(value) -> bool:
+    """``YYYY-MM`` Jalali month key (distinct from the numeric order id)."""
+    text = str(value or "")
+    return len(text) == 7 and text[4] == "-" and text[:4].isdigit() and text[5:].isdigit()
+
+
 def _order_subscription_url(order):
     """Subscription URL for a completed order, or "" when there is none."""
     try:
@@ -375,6 +381,50 @@ async def user_callback(q, context, data: str):
             f"🎁 <b>دریافت هدیه</b>\n\nکد هدیه {esc(brand())} را ارسال کن.",
             InlineKeyboardMarkup([[user_button("❌ انصراف", callback_data="u:cancel", style="danger")]])
         )
+        return
+
+    if data == "u:invoice":
+        from ..features import invoices as inv
+
+        rows = [
+            [user_button(label, callback_data=f"u:invoice:{key}", style="primary")]
+            for key, label in inv.month_options(3)
+        ]
+        rows.append([user_button("↩️ حساب من", callback_data="u:account", style="danger")])
+        await edit(
+            q,
+            "🧾 <b>صورتحساب ماهانه</b>\n\n"
+            "ماه موردنظر را انتخاب کن تا فایل CSV سفارش‌ها و تراکنش‌های کیف پول ارسال شود.",
+            InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if data.startswith("u:invoice:") and _is_invoice_month(data.rsplit(":", 1)[1]):
+        from ..features import invoices as inv
+
+        key = data.rsplit(":", 1)[1]
+        try:
+            blob, filename = inv.build_invoice_csv(int(uid), key)
+        except Exception:
+            await answer(q, "ساخت صورتحساب ناموفق بود؛ دوباره تلاش کن.", True)
+            return
+        try:
+            await context.bot.send_document(
+                chat_id=int(uid),
+                document=blob,
+                filename=filename,
+                caption=inv.invoice_caption(key),
+                parse_mode="HTML",
+            )
+        except Exception:
+            await edit(
+                q,
+                "🧾 <b>صورتحساب ماهانه</b>\n\n"
+                "ارسال فایل در این لحظه ممکن نشد؛ کمی بعد دوباره تلاش کن.",
+                InlineKeyboardMarkup([[user_button("🔄 تلاش دوباره", callback_data=f"u:invoice:{key}", style="primary")]]),
+            )
+            return
+        await answer(q, "صورتحساب ارسال شد.", False)
         return
 
     if data.startswith("u:invoice:"):

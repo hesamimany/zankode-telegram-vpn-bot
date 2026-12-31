@@ -210,6 +210,9 @@ def account_kb() -> InlineKeyboardMarkup:
             user_button("🌐 زبان / Language", callback_data="u:lang", style="primary"),
         ],
         [
+            user_button("🧾 صورتحساب ماهانه", callback_data="u:invoice", style="primary"),
+        ],
+        [
             user_button(
                 "👑 باشگاه VIP",
                 callback_data="u:vip",
