@@ -199,32 +199,38 @@ def home_kb() -> InlineKeyboardMarkup:
         user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")
     ]])
 
-def account_kb() -> InlineKeyboardMarkup:
+def account_kb(uid: int = 0) -> InlineKeyboardMarkup:
+    """Account screen keyboard, labelled in the customer's own language."""
+    from .i18n import t_user
+
+    def label(key: str) -> str:
+        return t_user(uid, key)
+
     return InlineKeyboardMarkup([
-        [user_menu_button("shop", "خرید جدید", callback_data="u:plans", style="primary")],
+        [user_menu_button("shop", label("btn.shop_new"), callback_data="u:plans", style="primary")],
         [
-            user_menu_button("services", "سرویس‌های من", callback_data="u:services", style="success"),
-            user_menu_button("orders", "تاریخچه سفارش‌ها", callback_data="u:orders", style="primary"),
+            user_menu_button("services", label("btn.services"), callback_data="u:services", style="success"),
+            user_menu_button("orders", label("btn.orders_history"), callback_data="u:orders", style="primary"),
         ],
         [
-            user_button("🌐 زبان / Language", callback_data="u:lang", style="primary"),
+            user_button(label("btn.language"), callback_data="u:lang", style="primary"),
         ],
         [
-            user_button("🧾 صورتحساب ماهانه", callback_data="u:invoice", style="primary"),
+            user_button(label("btn.invoice"), callback_data="u:invoice", style="primary"),
         ],
         [
             user_button(
-                "👑 باشگاه VIP",
+                label("btn.vip_club"),
                 callback_data="u:vip",
                 style="primary",
                 icon_custom_emoji_id=CUSTOM_EMOJI_COUPON_ID,
             ),
-            user_menu_button("wallet", "شارژ حساب / کیف پول", callback_data="u:wallet", style="success"),
+            user_menu_button("wallet", label("btn.wallet"), callback_data="u:wallet", style="success"),
         ],
-        [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
+        [user_menu_button("referral", label("btn.referral"), callback_data="u:referral", style="success")],
         [
-            user_menu_button("support", "پشتیبانی", callback_data="u:support", style="danger"),
-            user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger"),
+            user_menu_button("support", label("btn.support"), callback_data="u:support", style="danger"),
+            user_menu_button("home", label("btn.home"), callback_data="u:home", style="danger"),
         ],
     ])
 
@@ -781,7 +787,11 @@ def user_order_text(o) -> str:
     return s
 
 def account_text(tg_user) -> str:
+    """Account screen body, labelled in the customer's own language."""
+    from .i18n import t_user
+
     uid = tg_user.id
+    lab = lambda key, **kw: t_user(uid, key, **kw)  # noqa: E731
     user = get_user(uid)
     stats = account_stats(uid)
     level = vip_tier(uid)[0]
@@ -797,26 +807,26 @@ def account_text(tg_user) -> str:
             f"{STATUS.get(last['status'], esc(last['status']))} • {money(last['final_amount'])}"
         )
     else:
-        last_part = "هنوز سفارشی ثبت نکرده‌اید."
+        last_part = lab("account.no_order")
 
     return (
-        "╭━━━ 👤 <b>حساب کاربری شما</b> ━━━╮\n\n"
-        f"👤 نام: <b>{esc(tg_user.full_name)}</b>\n"
-        f"🔗 شناسه کاربری: {esc(username)}\n"
-        f"🆔 آیدی عددی: <code>{uid}</code>\n"
-        f"🏅 سطح حساب شما: {level}\n"
-        f"💳 موجودی کیف پول: <b>{money(wallet_balance(uid))}</b>\n"
-        f"📅 تاریخ همراهی: {esc(joined)}\n"
+        f"╭━━━ {lab('account.title')} ━━━╮\n\n"
+        f"{lab('account.name')}: <b>{esc(tg_user.full_name)}</b>\n"
+        f"{lab('account.username')}: {esc(username)}\n"
+        f"{lab('account.uid')}: <code>{uid}</code>\n"
+        f"{lab('account.tier')}: {level}\n"
+        f"{lab('account.wallet')}: <b>{money(wallet_balance(uid))}</b>\n"
+        f"{lab('account.joined')}: {esc(joined)}\n"
         "───────────────────\n"
-        f"🛒 کل سفارش‌ها: <b>{stats['total_orders']} عدد</b>\n"
-        f"✅ خریدهای موفق: <b>{stats['successful']} عدد</b>\n"
-        f"💎 سرویس‌های فعال: <b>{stats['delivered']} عدد</b>\n"
-        f"⏳ در حال بررسی: <b>{stats['pending']} عدد</b>\n"
-        f"💰 مجموع خریدهای شما: <b>{money(stats['spent'])}</b>\n"
-        f"🎁 دوستان دعوت‌شده: <b>{ref_stats['invited']} نفر</b>\n"
-        f"💰 درآمد دعوت: <b>{money(ref_stats['earned'])}</b>\n"
+        f"{lab('account.total_orders')}: <b>{lab('account.count', n=stats['total_orders'])}</b>\n"
+        f"{lab('account.successful')}: <b>{lab('account.count', n=stats['successful'])}</b>\n"
+        f"{lab('account.active_services')}: <b>{lab('account.count', n=stats['delivered'])}</b>\n"
+        f"{lab('account.pending')}: <b>{lab('account.count', n=stats['pending'])}</b>\n"
+        f"{lab('account.spent')}: <b>{money(stats['spent'])}</b>\n"
+        f"{lab('account.invited')}: <b>{lab('account.people', n=ref_stats['invited'])}</b>\n"
+        f"{lab('account.invite_income')}: <b>{money(ref_stats['earned'])}</b>\n"
         "───────────────────\n"
-        "🕘 <b>آخرین سفارش شما:</b>\n"
+        f"{lab('account.last_order')}\n"
         f"{last_part}"
     )
 

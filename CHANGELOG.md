@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.5 — 2026-12-31
+
+### Changed
+- **Monolith sweep, slice 1** (`refactor`): wallet/top-up persistence →
+  `features/wallet_store.py`, VIP tiers + gift codes → `features/gift_store.py`,
+  broadcast recipients + job queue → `features/broadcast_store.py`, staged
+  actions/undo/batch → `features/admin_state_store.py`, and the canonical 3X-UI
+  comment helpers → `features/xui_identity.py`. Every name stays re-exported from
+  `storage` / `services`, so call sites and tests are unchanged (storage.py
+  −485 lines, services.py −97 lines).
+- **Account screen is translated** (`account.*` / `btn.*` keys in the `fa` and
+  `en` catalogs): `account_text()` and `account_kb(uid)` follow the customer's
+  own language; the Persian text is byte-identical to before.
+
+### Fixed
+- `features/wheel_store.py` no longer imports the unused `change_wallet`, which
+  made a direct `wallet_store` import fail with a circular import.
+- Broadcast recipients read the owner id through `storage` again, so an owner set
+  after import (or patched by tests) is still excluded from global sends.
+
 ## 2.2.4 — 2026-12-31
 
 ### Added

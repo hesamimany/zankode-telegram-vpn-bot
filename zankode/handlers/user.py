@@ -555,7 +555,7 @@ async def user_callback(q, context, data: str):
         await edit(
             q,
             account_text(q.from_user),
-            account_kb(),
+            account_kb(int(uid)),
         )
         return
 
