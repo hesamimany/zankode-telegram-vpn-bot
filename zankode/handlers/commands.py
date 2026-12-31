@@ -166,7 +166,7 @@ async def cmd_account(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(
         premium_html(account_text(update.effective_user)),
         parse_mode="HTML",
-        reply_markup=account_kb(),
+        reply_markup=account_kb(int(update.effective_user.id)),
     )
 
 async def cmd_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
