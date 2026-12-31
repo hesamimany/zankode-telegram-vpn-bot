@@ -134,6 +134,46 @@ def rate_updated_at() -> str:
     return str(setting("crypto_rate_updated_at", "") or "")
 
 
+DEFAULT_RATE_MAX_AGE_HOURS = 24
+
+
+def rate_max_age_hours() -> int:
+    """Hours after which the stored Toman rate counts as stale (0 = no guard)."""
+    return max(0, min(8760, _int_setting("crypto_rate_max_age_hours", DEFAULT_RATE_MAX_AGE_HOURS)))
+
+
+def rate_age_hours(now_dt=None) -> Optional[float]:
+    """Age of the stored rate in hours, or ``None`` when no timestamp exists."""
+    raw = rate_updated_at().strip()
+    if not raw:
+        return None
+    try:
+        from ..utils import iran_now, parse_db_dt
+
+        then = parse_db_dt(raw)
+        if then is None:
+            return None
+        return ((now_dt or iran_now()) - then).total_seconds() / 3600.0
+    except Exception:
+        return None
+
+
+def rate_is_stale(now_dt=None) -> bool:
+    """True when a priced rate is older than the configured window.
+
+    An unpriced rate (0) is not "stale" — it is simply not configured, and the
+    existing "rate not set" message already covers it. A priced rate with no
+    recorded timestamp has unknown age and is left alone as well: blocking
+    payments on data we never stored would break shops whose rate predates
+    ``crypto_rate_updated_at``.
+    """
+    window = rate_max_age_hours()
+    if window <= 0 or rate_toman() <= 0:
+        return False
+    age = rate_age_hours(now_dt)
+    return age is not None and age > window
+
+
 def selected_chains() -> list[str]:
     raw = str(setting("crypto_chains", DEFAULT_CHAINS) or "")
     known = set(chain_keys())          # network-aware, not the mainnet alias
@@ -512,6 +552,11 @@ def amount_for_order(toman: int) -> str:
     rate = rate_toman()
     if rate <= 0:
         raise CryptoError("نرخ تبدیل تتر تنظیم نشده است.")
+    if rate_is_stale():
+        raise CryptoError(
+            "نرخ تبدیل تتر قدیمی است؛ تا مدیر آن را به‌روزرسانی کند پرداخت کریپتو "
+            "فعال نیست. لطفاً کارت‌به‌کارت پرداخت کن."
+        )
     try:
         value = (Decimal(int(toman)) / Decimal(rate)).quantize(
             Decimal("0.01"), rounding=ROUND_CEILING

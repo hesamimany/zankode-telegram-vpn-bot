@@ -110,6 +110,8 @@ SCHEMA: dict[str, SettingSpec] = {
     "crypto_usdt_toman": _i("0", 0, 10_000_000_000),
     "crypto_invoice_ttl_minutes": _i("30", 1, 10080),
     "crypto_rate_updated_at": _s("", 40),
+    "crypto_rate_max_age_hours": _i("24", 0, 8760),
+    "crypto_rate_alerted": _s("", 40),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),

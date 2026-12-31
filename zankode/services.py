@@ -543,6 +543,33 @@ async def operations_watch_loop(app: Application):
             log.exception("operations_watch_loop error")
         await asyncio.sleep(OPERATIONS_CHECK_SECONDS)
 
+async def _alert_stale_crypto_rate(app: Application) -> None:
+    """One owner alert per day when the Toman rate is older than the window."""
+    try:
+        if not crypto_pay.rate_is_stale():
+            return
+        today = iran_now().strftime("%Y-%m-%d")
+        if setting("crypto_rate_alerted", "") == today:
+            return
+        age = crypto_pay.rate_age_hours()
+        age_text = "نامشخص" if age is None else f"{age:.1f} ساعت"
+        await app.bot.send_message(
+            ADMIN_USER_ID,
+            premium_html(
+                "⏳ <b>نرخ تتر قدیمی است</b>\n\n"
+                f"💰 نرخ فعلی: <b>{money(crypto_pay.rate_toman())}</b> تومان\n"
+                f"🕘 عمر نرخ: <b>{age_text}</b>\n"
+                f"⚙️ سقف مجاز: <b>{crypto_pay.rate_max_age_hours()}</b> ساعت\n\n"
+                "تا به‌روزرسانی نرخ، پرداخت کریپتو برای کاربران بسته است.\n"
+                "از بخش «💠 پرداخت کریپتو ← نرخ تتر» نرخ را ذخیره کن."
+            ),
+            parse_mode="HTML",
+        )
+        set_setting("crypto_rate_alerted", today)
+    except Exception:
+        log.warning("crypto stale-rate alert failed", exc_info=True)
+
+
 async def crypto_watch_loop(app: Application):
     """Poll the enabled chains and settle paid crypto orders.
 
@@ -557,6 +584,7 @@ async def crypto_watch_loop(app: Application):
                 if stats.get("transfers"):
                     log.info("crypto watcher pass: %s", stats)
                 await crypto_pay.settle_pending_orders(app)
+                await _alert_stale_crypto_rate(app)
         except asyncio.CancelledError:
             raise
         except Exception:

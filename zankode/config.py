@@ -106,6 +106,9 @@ DEFAULTS = {
     "crypto_usdt_toman": "0",
     "crypto_invoice_ttl_minutes": "30",
     "crypto_rate_updated_at": "",
+    # Hours before a priced Toman rate counts as stale (0 disables the guard).
+    "crypto_rate_max_age_hours": "24",
+    "crypto_rate_alerted": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).
