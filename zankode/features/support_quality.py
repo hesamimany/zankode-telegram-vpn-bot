@@ -61,6 +61,49 @@ def available_tags() -> list[str]:
     return list(DEFAULT_TAGS)
 
 
+# Keyword → tag rules used to pre-tag a brand-new ticket from the customer's
+# first message. Deliberately small and Persian-first: an agent can always add
+# or remove a tag, and a wrong guess must not be sticky (auto_tag skips tickets
+# that already carry a tag).
+INTENT_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("پرداخت", ("فیش", "پرداخت", "واریز", "کارت", "کمبود", "کیف پول", "تخفیف")),
+    ("اتصال", ("وصل", "قطع", "کانکت", "اتصال", "سرعت", "پینگ", "کار نمی", "کانفیگ")),
+    ("سفارش", ("سفارش", "تمدید", "خرید", "پلن", "حجم", "نام سرویس")),
+    ("فنی", ("خطا", "ارور", "error", "نصب", "برنامه", "اپ")),
+)
+
+
+def detect_intent_tag(text: str) -> str:
+    """Best matching tag for a ticket message ("" when nothing matches)."""
+    low = str(text or "").lower()
+    if not low.strip():
+        return ""
+    best_tag, best_score = "", 0
+    for tag, keywords in INTENT_RULES:
+        score = sum(1 for word in keywords if word in low)
+        if score > best_score:
+            best_tag, best_score = tag, score
+    return best_tag
+
+
+def auto_tag_ticket(tid: int, text: str, *, t=None) -> str:
+    """Tag a new ticket from its first message; never overwrites agent tags.
+
+    Returns the tag that was applied, or "" when the ticket already had tags or
+    no intent matched.
+    """
+    tag = detect_intent_tag(text)
+    if not tag:
+        return ""
+    if t is None:
+        with db() as c:
+            t = c.execute("SELECT * FROM tickets WHERE id=?", (int(tid),)).fetchone()
+    if t is None or ticket_tags(t):
+        return ""
+    set_ticket_tags(int(tid), [tag])
+    return tag
+
+
 def _month_key(raw: str) -> str:
     dt = parse_db_dt(raw)
     if not dt:
