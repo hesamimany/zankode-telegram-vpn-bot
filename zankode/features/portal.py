@@ -152,10 +152,10 @@ class _PortalHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):  # keep access logs quiet/compact
         log.info("portal: " + format % args)
 
-    def _send(self, code: int, body: str):
+    def _send(self, code: int, body: str, content_type: str = "text/html; charset=utf-8"):
         data = body.encode("utf-8")
         self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -164,7 +164,21 @@ class _PortalHandler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 - stdlib name
         parsed = urlparse(self.path)
         if parsed.path == "/healthz":
-            self._send(200, "ok")
+            self._send(200, "ok", "text/plain; charset=utf-8")
+            return
+        if parsed.path == "/metrics":
+            token = os.getenv("PORTAL_METRICS_TOKEN", "").strip()
+            if token and (parse_qs(parsed.query).get("token") or [""])[0] != token:
+                self._send(403, "forbidden\n", "text/plain; charset=utf-8")
+                return
+            try:
+                from .observability import metrics_text
+
+                body = metrics_text()
+            except Exception:
+                log.warning("metrics render failed", exc_info=True)
+                body = ""
+            self._send(200, body, "text/plain; version=0.0.4; charset=utf-8")
             return
         if not parsed.path.startswith("/p/"):
             self._send(404, "<h1>404</h1>")
