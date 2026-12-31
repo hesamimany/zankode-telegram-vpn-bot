@@ -117,6 +117,10 @@ SCHEMA: dict[str, SettingSpec] = {
     "winback_stages": _s("3,10", 60),
     "winback_coupon_percent": _i("10", 1, 90),
     "winback_coupon_days": _i("7", 1, 60),
+    # trial follow-up
+    "trial_followup_days": _i("2", 0, 30),
+    "trial_followup_percent": _i("10", 0, 90),
+    "trial_followup_coupon_days": _i("7", 1, 60),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),

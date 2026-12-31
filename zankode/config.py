@@ -114,6 +114,10 @@ DEFAULTS = {
     "winback_stages": "3,10",
     "winback_coupon_percent": "10",
     "winback_coupon_days": "7",
+    # Trial follow-up (features/trial_followup.py). percent 0 = off.
+    "trial_followup_days": "2",
+    "trial_followup_percent": "10",
+    "trial_followup_coupon_days": "7",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).

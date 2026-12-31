@@ -159,6 +159,8 @@ async def handle_extra_callback(q, context, data: str, aid: int) -> bool:
             "wb_stages": ("winback_stages", "💤 روزهای پیام بازگشت مشتری (روز بعد از انقضا) با کاما، مثل <code>3,10</code>."),
             "wb_percent": ("winback_coupon_percent", "🎟 درصد تخفیف کد بازگشت مشتری؟ (۱ تا ۹۰)"),
             "wb_days": ("winback_coupon_days", "⏳ کد تخفیف بازگشت چند روز معتبر باشد؟ (۱ تا ۶۰)"),
+            "ts_days": ("trial_followup_days", "🧪 چند روز بعد از پایان اکانت تست پیام بفرست؟ (۰ تا ۳۰)"),
+            "ts_percent": ("trial_followup_percent", "🎟 درصد تخفیف کد بعد از تست؟ (۰ = خاموش)"),
         }
         entry = mapping.get(key)
         if not entry:

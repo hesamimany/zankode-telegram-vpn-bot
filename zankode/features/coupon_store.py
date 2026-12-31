@@ -250,6 +250,37 @@ def _coupon_rule_error(kind: str, value: int, max_uses: int) -> Optional[str]:
     return None
 
 
+def issue_personal_coupon(
+    uid: int,
+    percent: int,
+    days: int,
+    *,
+    prefix: str = "WB",
+    max_uses: int = 1,
+) -> str:
+    """Create a personal one-use percentage coupon for ``uid``.
+
+    Returns the code, or ``""`` when no code could be minted (collision retry
+    exhausted). Used by the win-back and trial-follow-up passes.
+    """
+    import secrets
+    from datetime import timedelta
+
+    from ..utils import db_dt, iran_now
+
+    expires_at = db_dt(iran_now() + timedelta(days=max(1, int(days))))
+    head = str(prefix or "WB").strip().upper()[:6] or "WB"
+    for _ in range(3):
+        code = head + "".join(secrets.choice(COUPON_CODE_ALPHABET) for _ in range(6))
+        ok, _reason = create_coupon(
+            code, KIND_PERCENT, int(percent), int(max_uses),
+            expires_at=expires_at, owner_user_id=int(uid),
+        )
+        if ok:
+            return code
+    return ""
+
+
 def bulk_create_coupons(
     count: int,
     kind: str,

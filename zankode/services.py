@@ -520,6 +520,11 @@ async def operations_watch_loop(app: Application):
                 await process_winback(app.bot)
             except Exception:
                 log.warning("win-back pass failed", exc_info=True)
+            try:
+                from .features.trial_followup import process_trial_followup
+                await process_trial_followup(app.bot)
+            except Exception:
+                log.warning("trial follow-up pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)

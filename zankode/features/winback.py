@@ -13,8 +13,6 @@ audit screen shows exactly who was nudged.
 
 from __future__ import annotations
 
-import secrets
-from datetime import timedelta
 from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
@@ -25,7 +23,6 @@ from ..utils import db_dt, esc, iran_now, parse_db_dt
 MAX_SENDS_PER_RUN = 50
 MAX_ROWS = 500
 ACTION = "winback"
-CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def _stages() -> list[int]:
@@ -76,18 +73,9 @@ def _bought_since(uid: int, since_text: str, exclude_order_id: int = 0) -> bool:
 
 
 def _issue_coupon(uid: int, percent: int, days: int) -> str:
-    from .coupon_store import KIND_PERCENT, create_coupon
+    from .coupon_store import issue_personal_coupon
 
-    expires_at = db_dt(iran_now() + timedelta(days=days))
-    for _ in range(3):
-        code = "WB" + "".join(secrets.choice(CODE_ALPHABET) for _ in range(6))
-        ok, _reason = create_coupon(
-            code, KIND_PERCENT, percent, 1,
-            expires_at=expires_at, owner_user_id=int(uid),
-        )
-        if ok:
-            return code
-    return ""
+    return issue_personal_coupon(uid, percent, days, prefix="WB")
 
 
 def _target_uid(order: Any) -> int:

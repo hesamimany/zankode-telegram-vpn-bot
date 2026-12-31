@@ -258,6 +258,10 @@ async def render_lifecycle_settings(q):
                 InlineKeyboardButton("🎟 درصد کد", callback_data="a:lifeprompt:wb_percent"),
             ],
             [InlineKeyboardButton("⏳ اعتبار کد بازگشت", callback_data="a:lifeprompt:wb_days")],
+            [
+                InlineKeyboardButton("🧪 پیگیری بعد از تست (روز)", callback_data="a:lifeprompt:ts_days"),
+                InlineKeyboardButton("🎟 درصد کد تست", callback_data="a:lifeprompt:ts_percent"),
+            ],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )
