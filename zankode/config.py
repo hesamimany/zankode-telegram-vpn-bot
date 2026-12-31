@@ -106,6 +106,28 @@ DEFAULTS = {
     "crypto_usdt_toman": "0",
     "crypto_invoice_ttl_minutes": "30",
     "crypto_rate_updated_at": "",
+    # Hours before a priced Toman rate counts as stale (0 disables the guard).
+    "crypto_rate_max_age_hours": "24",
+    "crypto_rate_alerted": "",
+    # Win-back messages (features/winback.py). Off by default: it messages users.
+    "winback_enabled": "0",
+    "winback_stages": "3,10",
+    "winback_coupon_percent": "10",
+    "winback_coupon_days": "7",
+    # Trial follow-up (features/trial_followup.py). percent 0 = off.
+    "trial_followup_days": "2",
+    "trial_followup_percent": "10",
+    "trial_followup_coupon_days": "7",
+    # New-account flood allowance per minute (0 = off) + last owner alert time.
+    "flood_new_user_per_min": "0",
+    "flood_alerted_at": "",
+    # Daily panel/DB reconcile marker (features/reconcile.py).
+    "reconcile_last_day": "",
+    # Owner alerting (features/owner_alerts.py): error-spike threshold + baselines.
+    "owner_alert_error_spike": "10",
+    "owner_alert_error_baseline": "0",
+    # Monthly restore drill marker (features/restore_drill.py).
+    "restore_drill_last_month": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).
@@ -143,6 +165,10 @@ DEFAULTS = {
     "loyalty_points_per_1000": "1",
     "loyalty_point_toman": "100",
     "loyalty_min_redeem": "100",
+    # Points expiry after N days (0 = never) and daily streak reward points (0 = off).
+    "loyalty_expire_days": "0",
+    "loyalty_streak_reward": "0",
+    "loyalty_streak_last_day": "",
     "loyalty_tier_silver": "500",
     "loyalty_tier_gold": "2000",
     # Campaign promo deep links (auto coupon codes).

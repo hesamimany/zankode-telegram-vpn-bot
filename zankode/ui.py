@@ -210,6 +210,9 @@ def account_kb() -> InlineKeyboardMarkup:
             user_button("🌐 زبان / Language", callback_data="u:lang", style="primary"),
         ],
         [
+            user_button("🧾 صورتحساب ماهانه", callback_data="u:invoice", style="primary"),
+        ],
+        [
             user_button(
                 "👑 باشگاه VIP",
                 callback_data="u:vip",
@@ -893,19 +896,24 @@ def referral_text(uid: int, bot_username: str) -> str:
         f"<code>{esc(f'https://t.me/{bot_username}?start=ref_{uid}')}</code>"
     )
 
+def share_url(link: str, text: str) -> str:
+    """Telegram share sheet URL (``t.me/share/url``) for a link + message."""
+    return (
+        "https://t.me/share/url?url="
+        + quote(str(link or ""), safe="")
+        + "&text="
+        + quote(str(text or ""), safe="")
+    )
+
+
 def referral_kb(uid: int, bot_username: str, *, claimable: bool = False) -> InlineKeyboardMarkup:
     """Keyboard that matches referral_text(): share, claim, rewards, wallet."""
     link = f"https://t.me/{bot_username}?start=ref_{uid}"
-    share_url = (
-        "https://t.me/share/url?url="
-        + quote(link, safe="")
-        + "&text="
-        + quote(
-            f"با لینک من بیا {brand()}؛ اولین خریدت هدیه کیف پول داره، منم پورسانت می‌گیرم 👇",
-            safe=""
-        )
+    share = share_url(
+        link,
+        f"با لینک من بیا {brand()}؛ اولین خریدت هدیه کیف پول داره، منم پورسانت می‌گیرم 👇",
     )
-    rows = [[InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share_url, style="primary")]]
+    rows = [[InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share, style="primary")]]
     if claimable:
         rows.append([
             user_menu_button(
@@ -1106,12 +1114,41 @@ def ticket_priority_text(t) -> str:
 def ticket_status_text(t) -> str:
     return TICKET_STATUS_LABELS.get(str(t["status"] or "open"), "باز")
 
+def ticket_age_badge(t, *, now_dt=None) -> str:
+    """``⏳ 2h`` for an open ticket nobody has claimed yet ("" otherwise)."""
+    if str(t["status"] or "") != "open":
+        return ""
+    try:
+        if int(t["assigned_to"] or 0):
+            return ""
+    except (KeyError, IndexError, TypeError):
+        pass
+    try:
+        from datetime import timedelta
+
+        from .utils import iran_now, parse_db_dt
+
+        created = parse_db_dt(str(t["created_at"] or ""))
+        if created is None:
+            return ""
+        minutes = int(((now_dt or iran_now()) - created).total_seconds() // 60)
+    except Exception:
+        return ""
+    if minutes < 60:
+        return ""
+    if minutes < 24 * 60:
+        return f"⏳ {minutes // 60}h"
+    return f"⏳ {minutes // (24 * 60)}d"
+
+
 def ticket_list_label(t) -> str:
     dot = "🔴 " if int(t["unread_admin"] or 0) else ""
     icon = TICKET_PRIORITY_ICONS.get(str(t["priority"] or "normal"), "🟡")
     name = str(t["full_name"] or "کاربر")[:18]
     cat = ticket_category_text(t)
-    return f"{dot}{icon} #{t['id']} • {cat} • {name}"
+    age = ticket_age_badge(t)
+    tail = f" • {age}" if age else ""
+    return f"{dot}{icon} #{t['id']} • {cat} • {name}{tail}"
 
 def ticket_message_line(m, *, for_admin: bool = False, user_name: str = "کاربر") -> str:
     direction = str(m["direction"] or "in")

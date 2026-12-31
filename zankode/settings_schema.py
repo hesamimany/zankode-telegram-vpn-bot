@@ -110,6 +110,24 @@ SCHEMA: dict[str, SettingSpec] = {
     "crypto_usdt_toman": _i("0", 0, 10_000_000_000),
     "crypto_invoice_ttl_minutes": _i("30", 1, 10080),
     "crypto_rate_updated_at": _s("", 40),
+    "crypto_rate_max_age_hours": _i("24", 0, 8760),
+    "crypto_rate_alerted": _s("", 40),
+    # win-back
+    "winback_enabled": _b("0"),
+    "winback_stages": _s("3,10", 60),
+    "winback_coupon_percent": _i("10", 1, 90),
+    "winback_coupon_days": _i("7", 1, 60),
+    # trial follow-up
+    "trial_followup_days": _i("2", 0, 30),
+    "trial_followup_percent": _i("10", 0, 90),
+    "trial_followup_coupon_days": _i("7", 1, 60),
+    # flood guard
+    "flood_new_user_per_min": _i("0", 0, 100000),
+    "flood_alerted_at": _s("", 40),
+    "reconcile_last_day": _s("", 40),
+    "owner_alert_error_spike": _i("10", 1, 100000),
+    "owner_alert_error_baseline": _s("0", 40),
+    "restore_drill_last_month": _s("", 40),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
@@ -134,6 +152,9 @@ SCHEMA: dict[str, SettingSpec] = {
     "loyalty_points_per_1000": _i("1", 0, 100000),
     "loyalty_point_toman": _i("100", 1, 1_000_000),
     "loyalty_min_redeem": _i("100", 1, 10_000_000),
+    "loyalty_expire_days": _i("0", 0, 3650),
+    "loyalty_streak_reward": _i("0", 0, 10_000),
+    "loyalty_streak_last_day": _s("", 40),
     "loyalty_tier_silver": _i("500", 0, 1_000_000_000),
     "loyalty_tier_gold": _i("2000", 0, 1_000_000_000),
     # campaigns

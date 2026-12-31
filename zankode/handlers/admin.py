@@ -1597,7 +1597,8 @@ async def admin_callback(q, context, data: str):
             f"استفاده: {cp['used_count']} / {'∞' if remaining is None else cp['max_uses']}"
             f" • مانده: <b>{remaining_txt}</b>",
             f"وضعیت: {'فعال ✅' if cp['is_active'] else 'غیرفعال ⛔'}",
-            f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>",
+            f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>"
+            + (f" (⏳ {esc(coupon_expiry_label(cp))})" if coupon_expiry_label(cp) else ""),
             f"محدوده: <b>{esc(coupon_scope_label(cp))}</b>",
         ]
         if min_amount:
@@ -1973,16 +1974,24 @@ async def admin_callback(q, context, data: str):
 
     if data.startswith("a:tassign:"):
         tid = int(data.rsplit(":", 1)[1])
-        t = get_ticket(tid)
-        if not t:
-            await answer(q, "تیکت پیدا نشد.", True)
+        status, row = claim_ticket(tid, aid)
+        if status == "ok":
+            audit(aid, "ticket_assign", str(tid))
+            await answer(q, "به شما اختصاص یافت.")
+            await render_ticket(q, context, tid)
             return
-        if not assign_ticket(tid, aid):
-            await answer(q, "این تیکت بسته است.", True)
+        if status == "mine":
+            await answer(q, "این تیکت همین حالا مال شماست.")
+            await render_ticket(q, context, tid)
             return
-        audit(aid, "ticket_assign", str(tid))
-        await answer(q, "به شما اختصاص یافت.")
-        await render_ticket(q, context, tid)
+        if status == "taken" and row is not None:
+            from ..notify import admin_actor_label
+
+            who = admin_actor_label(int(row["assigned_to"]))
+            await answer(q, f"این تیکت قبلاً توسط {who} گرفته شده است.", True)
+            await render_ticket(q, context, tid)
+            return
+        await answer(q, "تیکت بسته است." if status == "closed" else "تیکت پیدا نشد.", True)
         return
 
     if data.startswith("a:tnote:"):

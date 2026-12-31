@@ -201,6 +201,27 @@ def campaign_stats() -> list[dict]:
         return out
 
 
+def campaign_link(bot_username: str, code: str) -> str:
+    """Deep link a customer opens to be attributed to this campaign."""
+    name = str(bot_username or "").strip().lstrip("@")
+    code = str(code or "").strip()
+    if not name or not code:
+        return ""
+    return f"https://t.me/{name}?start=camp_{code}"
+
+
+def campaign_share_url(bot_username: str, code: str, brand_name: str = "", discount: int = 0) -> str:
+    """Telegram share-sheet URL for a campaign promo ("" when there is no link)."""
+    from ..ui import share_url
+
+    link = campaign_link(bot_username, code)
+    if not link:
+        return ""
+    title = str(brand_name or "فروشگاه").strip()
+    perk = f" با {int(discount)}٪ تخفیف" if int(discount or 0) > 0 else ""
+    return share_url(link, f"🎁 {title}{perk} — از این لینک وارد شو 👇")
+
+
 def campaign_line(s: dict) -> str:
     cap = f" / سقف {s['max_redemptions']}" if s["max_redemptions"] else ""
     return (

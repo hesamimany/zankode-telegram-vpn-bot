@@ -10,12 +10,13 @@ real wallet credit.
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
 from ..settings_schema import setting_bool, setting_int
-from ..storage import COMPLETED, audit, db, get_order, now
-from ..utils import money
+from ..storage import COMPLETED, audit, db, get_order, now, set_setting, setting
+from ..utils import db_dt, iran_now, money
 
 TIER_MULTIPLIER = {"bronze": 1.0, "silver": 1.25, "gold": 1.5}
 TIER_LABELS = {"bronze": "🥉 برنزی", "silver": "🥈 نقره‌ای", "gold": "🥇 طلایی"}
@@ -135,6 +136,167 @@ def award_order_points(order_id: int) -> int:
         c.close()
     audit(uid, "loyalty_earn", f"order={order_id};points={points}")
     return points
+
+
+def award_points(
+    uid: int,
+    points: int,
+    *,
+    kind: str = "bonus",
+    note: str = "",
+    reference_type: str = "",
+    reference_id: Optional[int] = None,
+) -> int:
+    """Add points outside an order (streak/reward); returns points added.
+
+    Respects ``loyalty_enabled``; lifetime_points/tier move with the award so a
+    streak cannot demote a tier. Idempotency is the caller's job (the streak
+    pass records one ledger row per user per day).
+    """
+    if not enabled():
+        return 0
+    amount = int(points or 0)
+    if amount <= 0:
+        return 0
+    n = now()
+    c = db()
+    try:
+        c.execute("BEGIN IMMEDIATE")
+        _ensure_account(c, int(uid))
+        c.execute(
+            "INSERT INTO loyalty_ledger(user_id,points,kind,reference_type,reference_id,note,created_at) "
+            "VALUES(?,?,?,?,?,?,?)",
+            (int(uid), amount, str(kind)[:40], str(reference_type or ""), reference_id, str(note or "")[:200], n),
+        )
+        row = c.execute(
+            "SELECT points,lifetime_points FROM loyalty_accounts WHERE user_id=?", (int(uid),)
+        ).fetchone()
+        new_points = int(row["points"] or 0) + amount
+        new_lifetime = int(row["lifetime_points"] or 0) + amount
+        c.execute(
+            "UPDATE loyalty_accounts SET points=?,lifetime_points=?,tier=?,updated_at=? "
+            "WHERE user_id=?",
+            (new_points, new_lifetime, tier_for(new_lifetime), n, int(uid)),
+        )
+        c.commit()
+    except Exception:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+    return amount
+
+
+def expire_points(now_dt=None) -> int:
+    """Expire earned points older than ``loyalty_expire_days`` (0 = off).
+
+    Each old earn row expires once: a negative ``kind='expire'`` ledger row
+    keyed on ``reference_type='earn'``/``reference_id=<earn id>`` marks it, so
+    the pass is idempotent and can run on every loop tick. Only points still on
+    the account are removed (a customer who already redeemed keeps the value).
+    Returns the number of customers touched.
+    """
+    days = max(0, setting_int("loyalty_expire_days", 0))
+    if days <= 0 or not enabled():
+        return 0
+    cutoff = db_dt((now_dt or iran_now()) - timedelta(days=days))
+    n = now()
+    touched: set[int] = set()
+    with db() as c:
+        rows = c.execute(
+            "SELECT id,user_id,points FROM loyalty_ledger "
+            "WHERE kind='earn' AND points>0 AND created_at<? ORDER BY id",
+            (cutoff,),
+        ).fetchall()
+        for row in rows:
+            uid = int(row["user_id"])
+            already = c.execute(
+                "SELECT 1 FROM loyalty_ledger WHERE kind='expire' "
+                "AND reference_type='earn' AND reference_id=? LIMIT 1",
+                (int(row["id"]),),
+            ).fetchone()
+            if already:
+                continue
+            acct = c.execute(
+                "SELECT points FROM loyalty_accounts WHERE user_id=?", (uid,)
+            ).fetchone()
+            balance = int(acct["points"] or 0) if acct else 0
+            amount = min(int(row["points"]), balance)
+            if amount <= 0:
+                continue
+            c.execute(
+                "INSERT INTO loyalty_ledger(user_id,points,kind,reference_type,reference_id,note,created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (uid, -amount, "expire", "earn", int(row["id"]),
+                 f"انقضای امتیاز پس از {days} روز", n),
+            )
+            c.execute(
+                "UPDATE loyalty_accounts SET points=?,updated_at=? WHERE user_id=?",
+                (balance - amount, n, uid),
+            )
+            touched.add(uid)
+    return len(touched)
+
+
+def _streak_state(c, uid: int):
+    return c.execute(
+        "SELECT last_day,streak FROM loyalty_streaks WHERE user_id=?", (int(uid),)
+    ).fetchone()
+
+
+def process_loyalty_streak(now_dt=None) -> int:
+    """Daily check-in streak: one reward per consecutive day the user showed up.
+
+    Runs once per day (guarded by ``loyalty_streak_last_day``); reward points
+    come from ``loyalty_streak_reward`` (0 = off). Activity is ``users.last_seen``
+    today, so no per-interaction write is added to the hot path. Returns the
+    number of rewards granted.
+    """
+    reward = max(0, setting_int("loyalty_streak_reward", 0))
+    if reward <= 0 or not enabled():
+        return 0
+
+    n = now_dt or iran_now()
+    today = n.strftime("%Y-%m-%d")
+    if str(setting("loyalty_streak_last_day", "") or "") == today:
+        return 0
+    yesterday = (n - timedelta(days=1)).strftime("%Y-%m-%d")
+    day_start = f"{today} 00:00:00"
+    with db() as c:
+        seen = c.execute(
+            "SELECT user_id,last_seen FROM users WHERE COALESCE(is_blocked,0)=0 AND last_seen>=?",
+            (day_start,),
+        ).fetchall()
+    granted = 0
+    for row in seen:
+        uid = int(row["user_id"])
+        with db() as c:
+            state = _streak_state(c, uid)
+            last_day = str(state["last_day"] or "") if state else ""
+            if last_day == today:
+                continue
+            streak = (int(state["streak"] or 0) + 1) if (state and last_day == yesterday) else 1
+            if state:
+                c.execute(
+                    "UPDATE loyalty_streaks SET last_day=?,streak=? WHERE user_id=?",
+                    (today, streak, uid),
+                )
+            else:
+                c.execute(
+                    "INSERT INTO loyalty_streaks(user_id,last_day,streak) VALUES(?,?,?)",
+                    (uid, today, streak),
+                )
+        if award_points(uid, reward, kind="streak", note=f"streak day {today}") > 0:
+            granted += 1
+    set_setting("loyalty_streak_last_day", today)
+    return granted
+
+
+def process_loyalty_daily(now_dt=None) -> dict[str, int]:
+    """One ops-loop entry point: expired points + daily streak rewards."""
+    expired = expire_points(now_dt)
+    streaks = process_loyalty_streak(now_dt)
+    return {"expired_users": expired, "streak_rewards": streaks}
 
 
 def redeem_points(uid: int, points: Optional[int] = None) -> tuple[bool, str, int]:

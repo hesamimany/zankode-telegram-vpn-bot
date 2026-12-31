@@ -10,8 +10,23 @@ from ..services import *
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     was_known = get_user(u.id) is not None
+    if not was_known:
+        # Raid guard: unknown accounts over the per-minute allowance are asked
+        # to retry instead of being created; existing users and admins are not
+        # counted. Off by default (flood_new_user_per_min=0).
+        try:
+            from ..features import flood_guard
+
+            allowed, count = flood_guard.note_new_user()
+            if not allowed:
+                await flood_guard.alert_owner_once(context.bot, count)
+                await update.effective_message.reply_text(
+                    "⏳ ترافیک ورودی زیاد است؛ چند لحظه بعد دوباره /start را بزن."
+                )
+                return
+        except Exception:
+            log.warning("flood guard failed", exc_info=True)
     upsert_user(u)
-    # First contact records the client's language when we have a catalog for it;
     # the user can override it later from the account screen (u:lang).
     try:
         if not user_language(u.id):

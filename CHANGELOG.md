@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.2.4 — 2026-12-31
+
+### Added
+- **Provisioning outbox** (`features/provision_queue.py`, table `provision_queue`): a paid 3X-UI order whose panel call failed is queued and retried by the operations loop with exponential backoff (2/5/15/60/240/720 min, 6 attempts); the owner is alerted when the last attempt fails, the order stays approved for manual delivery.
+- **Daily panel/DB reconciliation report** (`features/reconcile.py`): every live service is checked against 3X-UI once a day; missing clients are summarised to the owner, a panel error aborts the pass and a clean day stays silent.
+- **Owner alerts for unhealthy conditions** (`features/owner_alerts.py`): stale operations-loop heartbeat, a spike of handled errors (`owner_alert_error_spike`) and a failed scheduled backup each raise one owner message per day.
+- **Monthly restore drill** (`features/restore_drill.py`): the newest backup is restored into a scratch SQLite file, checksum verified and core tables counted against the live DB, then the scratch copies are removed and the owner gets the result.
+- **Global new-user flood guard** (`features/flood_guard.py`): `flood_new_user_per_min` (0 = off) caps first-contact `/start` per minute; over the limit unknown accounts get a retry message, admins/existing users are untouched and the owner is alerted at most every 10 minutes.
+- **Prometheus `/metrics`** on the optional portal HTTP server (orders by status, revenue today, active services, handled errors, backup/heartbeat age); `PORTAL_METRICS_TOKEN` guards it when set.
+- **Win-back messages** (`features/winback.py`, `winback_enabled` off by default): staged nudges days after expiry (`winback_stages`), one per stage per customer, skipped after any purchase, each with a personal one-use percent coupon.
+- **Trial follow-up** (`features/trial_followup.py`): one coupon message a few days after a free test ends (`trial_followup_percent` = 0 disables), never after a purchase.
+- **Loyalty extras** (`loyalty_expire_days`, `loyalty_streak_reward`, both off by default): points expiry with an idempotent ledger marker and a daily check-in streak stored in `loyalty_streaks` (migration v11).
+- **One-tap top-up for the missing wallet amount** on the order payment screen (shortfall rounded up to 5,000 Toman, never below `wallet_min_topup`).
+- **Per-user monthly invoice CSV** (Jalali month picker from the account screen).
+- **Share-sheet button for campaign promo links** in the admin campaign list.
+
+### Changed
+- **Stale crypto rate guard** (`crypto_rate_max_age_hours`, default 24, 0 disables): a priced Toman rate older than the window blocks new crypto invoices with a clear message and alerts the owner once a day to re-enter it; a rate with no recorded timestamp is left alone.
+- **Ticket assignment is first-claim-wins**: `a:tassign` refuses a ticket another admin already holds and names who has it; unclaimed open tickets older than an hour carry a `⏳ Nh` badge in the inbox.
+- **New tickets are intent-tagged** from the first message (پرداخت/اتصال/سفارش/فنی); an agent's own tag is never overwritten.
+- **Admin coupon list/detail show an expiry countdown** (`۳ روز مانده` / `۵ ساعت مانده` / `منقضی`).
+- Wallet top-up duplicate receipts now write the same `duplicate_receipt_blocked` / `duplicate_receipt_race_blocked` audit rows as orders.
+- A screen-navigation test now asserts every top-level user screen keeps a way back.
+
 ## 2.2.3 — 2026-12-31
 
 ### Added

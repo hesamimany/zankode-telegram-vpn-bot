@@ -61,10 +61,17 @@ async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         photo = update.effective_message.photo[-1]
         fid, funiq = photo.file_id, photo.file_unique_id
         with db() as c:
-            dup_order = c.execute("SELECT 1 FROM orders WHERE receipt_unique_id=? LIMIT 1", (funiq,)).fetchone()
-            dup_top = c.execute("SELECT 1 FROM wallet_topups WHERE receipt_unique_id=? AND id<>? LIMIT 1", (funiq, tid)).fetchone()
+            dup_order = c.execute("SELECT id FROM orders WHERE receipt_unique_id=? LIMIT 1", (funiq,)).fetchone()
+            dup_top = c.execute("SELECT id FROM wallet_topups WHERE receipt_unique_id=? AND id<>? LIMIT 1", (funiq, tid)).fetchone()
         if dup_order or dup_top:
-            await update.effective_message.reply_text("🚫 این فیش قبلاً در سیستم استفاده شده است.", reply_markup=main_kb(u.id))
+            prev = f"order:{dup_order['id']}" if dup_order else f"wallet:{dup_top['id']}"
+            audit(u.id, "duplicate_receipt_blocked", f"wallet={tid};previous={prev}")
+            await update.effective_message.reply_text(
+                "🚫 <b>این فیش قبلاً برای یک پرداخت دیگر ارسال شده است.</b>\n\n"
+                "برای امنیت سیستم، یک فیش تکراری روی چند پرداخت پذیرفته نمی‌شود.",
+                parse_mode="HTML",
+                reply_markup=main_kb(u.id),
+            )
             return
         try:
             with db() as c:
@@ -76,7 +83,10 @@ async def receipt_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if cur.rowcount != 1:
                     return
         except sqlite3.IntegrityError:
-            await update.effective_message.reply_text("🚫 این فیش تکراری است.")
+            audit(u.id, "duplicate_receipt_race_blocked", f"wallet={tid}")
+            await update.effective_message.reply_text(
+                "🚫 این فیش قبلاً ثبت شده است.", reply_markup=main_kb(u.id)
+            )
             return
         clear_action(u.id)
         audit(u.id, "wallet_receipt", str(tid))
@@ -387,12 +397,20 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ticket_id, sender_id=u.id, direction="in", kind=kind,
             body=body, file_id=file_id, tg_message_id=m.message_id,
         )
+        intent_tag = ""
+        try:
+            from ..features.support_quality import auto_tag_ticket
+
+            intent_tag = auto_tag_ticket(ticket_id, body)
+        except Exception:
+            log.warning("ticket auto-tag failed ticket=%s", ticket_id, exc_info=True)
         flag = "⚡ <b>فوری</b> • " if raised else ""
+        tag_note = f"🧩 {esc(intent_tag)} • " if intent_tag else ""
         sent = await notify_admins_copy(
             context, CAP_TICKETS,
             m.chat_id, m.message_id,
             f"🎫 <b>پیام تیکت #{ticket_id}</b>\n"
-            f"{flag}🏷 {ticket_category_text(t)} • ⚡ {ticket_priority_text(t)}\n"
+            f"{flag}🏷 {ticket_category_text(t)} • {tag_note}⚡ {ticket_priority_text(t)}\n"
             f"👤 {esc(u.full_name)}\n🆔 <code>{u.id}</code>\n"
             f"🔗 {esc(username_text(u.username))}\n\nمدیریت:",
             reply_markup=ticket_admin_notify_kb(ticket_id),

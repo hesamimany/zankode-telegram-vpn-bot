@@ -215,6 +215,35 @@ def assign_ticket(tid: int, admin_id: int) -> bool:
         )
         return cur.rowcount == 1
 
+
+def claim_ticket(tid: int, admin_id: int) -> tuple[str, Optional[object]]:
+    """First-claim-wins assignment for a ticket.
+
+    Returns ``(status, ticket_row)`` where status is:
+
+    * ``"ok"``    — this admin just claimed it (row was unassigned);
+    * ``"mine"``  — already theirs, nothing changed;
+    * ``"taken"`` — another admin holds it; the row is returned so the caller can
+      say who and when;
+    * ``"closed"`` / ``"missing"`` — not claimable.
+    """
+    with db() as c:
+        cur = c.execute(
+            "UPDATE tickets SET assigned_to=?,updated_at=? "
+            "WHERE id=? AND status='open' AND (assigned_to IS NULL OR assigned_to=0)",
+            (int(admin_id), now(), int(tid)),
+        )
+        if cur.rowcount == 1:
+            return "ok", None
+        row = c.execute("SELECT * FROM tickets WHERE id=?", (int(tid),)).fetchone()
+    if row is None:
+        return "missing", None
+    if str(row["status"]) != "open":
+        return "closed", row
+    if int(row["assigned_to"] or 0) == int(admin_id):
+        return "mine", row
+    return "taken", row
+
 def close_ticket(tid: int, actor: Optional[int], reason: str = "") -> bool:
     n = now()
     with db() as c:

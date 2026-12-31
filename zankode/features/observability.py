@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
 from ..storage import is_postgres, setting
-from ..utils import esc, jalali_date, now
+from ..utils import esc, iran_now, jalali_date, now
 
 _HEARTBEAT_FILE = ".zankode_heartbeat.json"
 _HEARTBEAT_MAX_AGE = 2 * OPERATIONS_CHECK_SECONDS + 300
@@ -53,6 +53,86 @@ def reset_error_counts() -> None:
     global _ERROR_TOTAL
     _ERROR_COUNTS.clear()
     _ERROR_TOTAL = 0
+
+
+def metrics_text() -> str:
+    """Prometheus exposition text for the /metrics endpoint.
+
+    Small on purpose: what an operator pages on — order funnel, revenue today,
+    live services, handled errors, backup age and uptime. Read-only and cheap
+    enough to scrape every 30 s.
+    """
+    from ..storage import COMPLETED, db
+
+    lines: list[str] = []
+
+    def metric(name: str, value, labels=None, help_text: str = "") -> None:
+        if help_text:
+            lines.append(f"# HELP {name} {help_text}")
+            lines.append(f"# TYPE {name} gauge")
+        if labels:
+            label = ",".join(
+                '{}="{}"'.format(k, str(v).replace('"', "")) for k, v in labels.items()
+            )
+            lines.append(f"{name}{{{label}}} {value}")
+        else:
+            lines.append(f"{name} {value}")
+
+    try:
+        with db() as c:
+            rows = c.execute(
+                "SELECT status, COUNT(*) AS n FROM orders GROUP BY status"
+            ).fetchall()
+            today = iran_now().strftime("%Y-%m-%d 00:00:00")
+            revenue = c.execute(
+                "SELECT COALESCE(SUM(final_amount),0) AS total FROM orders "
+                "WHERE status=? AND created_at>=?",
+                (COMPLETED, today),
+            ).fetchone()
+            active = c.execute(
+                "SELECT COUNT(*) AS n FROM xui_services "
+                "WHERE COALESCE(remote_status,'active') <> 'deleted'"
+            ).fetchone()
+    except Exception:
+        rows, revenue, active = [], None, None
+
+    lines.append("# HELP zankode_order_status_total Orders by status")
+    lines.append("# TYPE zankode_order_status_total gauge")
+    for row in rows:
+        lines.append(
+            'zankode_order_status_total{{status="{}"}} {}'.format(
+                str(row["status"] or ""), int(row["n"] or 0)
+            )
+        )
+    metric("zankode_revenue_today_toman", int(revenue["total"] or 0) if revenue else 0,
+           help_text="Completed order revenue today (Toman)")
+    metric("zankode_active_services", int(active["n"] or 0) if active else 0,
+           help_text="Provisioned panel services not marked deleted")
+    counts = error_counts()
+    lines.append("# HELP zankode_errors_total Handled errors since boot")
+    lines.append("# TYPE zankode_errors_total gauge")
+    lines.append(f"zankode_errors_total {int(counts.get('total', 0))}")
+    for where, n in counts.items():
+        if where == "total":
+            continue
+        lines.append(f'zankode_errors_by_site_total{{site="{where}"}} {int(n)}')
+    try:
+        from .backup import latest_backup_run
+        from ..utils import parse_db_dt
+
+        last = latest_backup_run()
+        created = parse_db_dt(str(last["created_at"])) if last else None
+        age = max(0, int((iran_now() - created).total_seconds())) if created else -1
+        metric("zankode_backup_age_seconds", age, help_text="Seconds since the last backup run (-1 = none)")
+    except Exception:
+        pass
+    try:
+        hb = heartbeat_age_seconds()
+        metric("zankode_heartbeat_age_seconds", int(hb) if hb is not None else -1,
+               help_text="Seconds since the operations loop last wrote a heartbeat")
+    except Exception:
+        pass
+    return "\n".join(lines) + "\n"
 
 
 def heartbeat_path() -> Path:

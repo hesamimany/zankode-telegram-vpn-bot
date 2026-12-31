@@ -505,6 +505,11 @@ async def operations_watch_loop(app: Application):
             trim_bot_log_if_needed()
             await retry_staged_deliveries(app)
             try:
+                from .features.provision_queue import process_provision_queue
+                await process_provision_queue(app)
+            except Exception:
+                log.warning("provision queue pass failed", exc_info=True)
+            try:
                 from .features.auto_renew import process_auto_renewals
                 await process_auto_renewals(app.bot)
             except Exception:
@@ -515,6 +520,36 @@ async def operations_watch_loop(app: Application):
                 await process_usage_alerts(app.bot)
             except Exception:
                 log.warning("usage alert pass failed", exc_info=True)
+            try:
+                from .features.winback import process_winback
+                await process_winback(app.bot)
+            except Exception:
+                log.warning("win-back pass failed", exc_info=True)
+            try:
+                from .features.trial_followup import process_trial_followup
+                await process_trial_followup(app.bot)
+            except Exception:
+                log.warning("trial follow-up pass failed", exc_info=True)
+            try:
+                from .features.loyalty import process_loyalty_daily
+                await run_in_thread(process_loyalty_daily)
+            except Exception:
+                log.warning("loyalty daily pass failed", exc_info=True)
+            try:
+                from .features.reconcile import process_reconcile
+                await process_reconcile(app.bot)
+            except Exception:
+                log.warning("reconcile pass failed", exc_info=True)
+            try:
+                from .features.owner_alerts import process_owner_alerts
+                await process_owner_alerts(app.bot)
+            except Exception:
+                log.warning("owner alert pass failed", exc_info=True)
+            try:
+                from .features.restore_drill import process_restore_drill
+                await process_restore_drill(app.bot)
+            except Exception:
+                log.warning("restore drill pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)
@@ -543,6 +578,33 @@ async def operations_watch_loop(app: Application):
             log.exception("operations_watch_loop error")
         await asyncio.sleep(OPERATIONS_CHECK_SECONDS)
 
+async def _alert_stale_crypto_rate(app: Application) -> None:
+    """One owner alert per day when the Toman rate is older than the window."""
+    try:
+        if not crypto_pay.rate_is_stale():
+            return
+        today = iran_now().strftime("%Y-%m-%d")
+        if setting("crypto_rate_alerted", "") == today:
+            return
+        age = crypto_pay.rate_age_hours()
+        age_text = "نامشخص" if age is None else f"{age:.1f} ساعت"
+        await app.bot.send_message(
+            ADMIN_USER_ID,
+            premium_html(
+                "⏳ <b>نرخ تتر قدیمی است</b>\n\n"
+                f"💰 نرخ فعلی: <b>{money(crypto_pay.rate_toman())}</b> تومان\n"
+                f"🕘 عمر نرخ: <b>{age_text}</b>\n"
+                f"⚙️ سقف مجاز: <b>{crypto_pay.rate_max_age_hours()}</b> ساعت\n\n"
+                "تا به‌روزرسانی نرخ، پرداخت کریپتو برای کاربران بسته است.\n"
+                "از بخش «💠 پرداخت کریپتو ← نرخ تتر» نرخ را ذخیره کن."
+            ),
+            parse_mode="HTML",
+        )
+        set_setting("crypto_rate_alerted", today)
+    except Exception:
+        log.warning("crypto stale-rate alert failed", exc_info=True)
+
+
 async def crypto_watch_loop(app: Application):
     """Poll the enabled chains and settle paid crypto orders.
 
@@ -557,6 +619,7 @@ async def crypto_watch_loop(app: Application):
                 if stats.get("transfers"):
                     log.info("crypto watcher pass: %s", stats)
                 await crypto_pay.settle_pending_orders(app)
+                await _alert_stale_crypto_rate(app)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1459,6 +1522,15 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
 
     if order_is_xui(o):
         delivered = await provision_xui_order(context, oid, actor=actor)
+        if not delivered and actor != "outbox":
+            # Panel down / provisioning error: queue it so the operations loop
+            # retries instead of leaving a paid order undelivered.
+            try:
+                from .features.provision_queue import enqueue
+
+                enqueue(oid, f"provision_failed;actor={actor}")
+            except Exception:
+                log.warning("provision queue enqueue failed order=%s", oid, exc_info=True)
         if delivered and int(o["is_gift"] or 0):
             await notify_referral_qualified(context, int(o["user_id"]), oid)
         return delivered

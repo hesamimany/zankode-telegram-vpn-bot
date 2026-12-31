@@ -212,6 +212,31 @@ def coupon_expired(cp) -> bool:
     return bool(expires_at) and expires_at <= now()
 
 
+def coupon_expiry_label(cp) -> str:
+    """Human countdown for a coupon ("۳ روز مانده" / "منقضی"); "" when it never expires."""
+    expires_at = str(_coupon_field(cp, "expires_at", "") or "")
+    if not expires_at:
+        return ""
+    if expires_at <= now():
+        return "منقضی"
+    try:
+        from ..utils import parse_db_dt
+
+        then = parse_db_dt(expires_at)
+        if then is None:
+            return ""
+        seconds = (then - iran_now()).total_seconds()
+    except Exception:
+        return ""
+    if seconds <= 0:
+        return "منقضی"
+    days = int(seconds // 86400)
+    if days >= 1:
+        return f"{days} روز مانده"
+    hours = max(1, int((seconds + 3599) // 3600))
+    return f"{hours} ساعت مانده"
+
+
 def coupon_remaining(cp) -> Optional[int]:
     """Uses left, or ``None`` when the code has no cap."""
     max_uses = int(cp["max_uses"] or 0)
@@ -248,6 +273,37 @@ def _coupon_rule_error(kind: str, value: int, max_uses: int) -> Optional[str]:
         if value <= 0:
             return "مبلغ کد باید بزرگ‌تر از صفر باشد."
     return None
+
+
+def issue_personal_coupon(
+    uid: int,
+    percent: int,
+    days: int,
+    *,
+    prefix: str = "WB",
+    max_uses: int = 1,
+) -> str:
+    """Create a personal one-use percentage coupon for ``uid``.
+
+    Returns the code, or ``""`` when no code could be minted (collision retry
+    exhausted). Used by the win-back and trial-follow-up passes.
+    """
+    import secrets
+    from datetime import timedelta
+
+    from ..utils import db_dt, iran_now
+
+    expires_at = db_dt(iran_now() + timedelta(days=max(1, int(days))))
+    head = str(prefix or "WB").strip().upper()[:6] or "WB"
+    for _ in range(3):
+        code = head + "".join(secrets.choice(COUPON_CODE_ALPHABET) for _ in range(6))
+        ok, _reason = create_coupon(
+            code, KIND_PERCENT, int(percent), int(max_uses),
+            expires_at=expires_at, owner_user_id=int(uid),
+        )
+        if ok:
+            return code
+    return ""
 
 
 def bulk_create_coupons(

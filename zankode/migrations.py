@@ -181,6 +181,31 @@ def _v10_user_language(c) -> None:
     _ensure_column(c, "users", "language", "TEXT NOT NULL DEFAULT ''")
 
 
+def _v11_loyalty_streaks(c) -> None:
+    """Daily check-in streak per user (see features/loyalty.py)."""
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS loyalty_streaks(
+            user_id INTEGER PRIMARY KEY,
+            last_day TEXT NOT NULL,
+            streak INTEGER NOT NULL DEFAULT 0
+        );
+    """)
+
+
+def _v12_provision_queue(c) -> None:
+    """Retry outbox for paid orders whose 3X-UI provisioning failed."""
+    c.executescript("""
+        CREATE TABLE IF NOT EXISTS provision_queue(
+            order_id INTEGER PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            next_attempt_at TEXT NOT NULL,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+    """)
+
+
 MIGRATIONS: list[Migration] = [
     (2, "lifecycle_auto_renew_usage", _v2_lifecycle),
     (3, "loyalty_program", _v3_loyalty),
@@ -191,6 +216,8 @@ MIGRATIONS: list[Migration] = [
     (8, "portal_last_viewed", _v8_portal_touch),
     (9, "service_alias", _v9_service_alias),
     (10, "user_language", _v10_user_language),
+    (11, "loyalty_streaks", _v11_loyalty_streaks),
+    (12, "provision_queue", _v12_provision_queue),
 ]
 
 BASELINE_VERSION = 1

@@ -56,14 +56,20 @@ async def render_campaigns(q, context=None):
             lines.append(f"   🔗 <code>{esc(link)}</code>")
         lines.append("")
     rows = [[InlineKeyboardButton("➕ ساخت کمپین", callback_data="a:campadd")]]
+    from ..features.campaigns import campaign_share_url
+
     for s in stats[:8]:
-        rows.append([
+        link = campaign_share_url(bot_username, s["code"], brand(), s.get("discount_percent") or 0)
+        row = [
             InlineKeyboardButton(
                 f"{'🟢' if s['is_active'] else '⛔'} {s['code']}",
                 callback_data=f"a:camptoggle:{s['id']}",
             ),
-            InlineKeyboardButton("🗑 حذف", callback_data=f"a:campdel:{s['id']}"),
-        ])
+        ]
+        if link:
+            row.append(InlineKeyboardButton("📤 اشتراک‌گذاری", url=link))
+        row.append(InlineKeyboardButton("🗑 حذف", callback_data=f"a:campdel:{s['id']}"))
+        rows.append(row)
     rows.append([InlineKeyboardButton("🔙 ابزارها", callback_data="a:more")])
     await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
 
@@ -195,7 +201,9 @@ async def render_loyalty_admin(q):
         f"💸 ارزش هر امتیاز: <b>{money(setting_int('loyalty_point_toman', 100))}</b>\n"
         f"🔁 حداقل امتیاز تبدیل: <b>{setting_int('loyalty_min_redeem', 100)}</b>\n"
         f"🥈 آستانه نقره‌ای: <b>{setting_int('loyalty_tier_silver', 500)}</b> امتیاز\n"
-        f"🥇 آستانه طلایی: <b>{setting_int('loyalty_tier_gold', 2000)}</b> امتیاز\n\n"
+        f"🥇 آستانه طلایی: <b>{setting_int('loyalty_tier_gold', 2000)}</b> امتیاز\n"
+        f"⌛ انقضای امتیاز: <b>{setting_int('loyalty_expire_days', 0)}</b> روز{' (خاموش)' if setting_int('loyalty_expire_days', 0) <= 0 else ''}\n"
+        f"📅 امتیاز حضور روزانه: <b>{setting_int('loyalty_streak_reward', 0)}</b>{' (خاموش)' if setting_int('loyalty_streak_reward', 0) <= 0 else ''}\n\n"
         "ضریب سطح‌ها: برنزی ×۱ • نقره‌ای ×۱.۲۵ • طلایی ×۱.۵",
         InlineKeyboardMarkup([
             [InlineKeyboardButton(
@@ -210,7 +218,11 @@ async def render_loyalty_admin(q):
                 InlineKeyboardButton("🔁 حداقل تبدیل", callback_data="a:loyprompt:min"),
                 InlineKeyboardButton("🥈 آستانه نقره", callback_data="a:loyprompt:silver"),
             ],
-            [InlineKeyboardButton("🥇 آستانه طلا", callback_data="a:loyprompt:gold")],
+            [
+                InlineKeyboardButton("🥇 آستانه طلا", callback_data="a:loyprompt:gold"),
+                InlineKeyboardButton("⌛ انقضای امتیاز", callback_data="a:loyprompt:expire"),
+            ],
+            [InlineKeyboardButton("📅 امتیاز حضور روزانه", callback_data="a:loyprompt:streak")],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )
@@ -227,6 +239,9 @@ async def render_lifecycle_settings(q):
         f"🔁 تمدید خودکار: {'روشن ✅' if auto_on else 'خاموش ⛔'}"
         f" • پنجره: <b>{setting_int('auto_renew_hours', 24)}</b> ساعت\n"
         f"♻️ مهلت بعد از انقضا: <b>{setting_int('expiry_grace_hours', 0)}</b> ساعت\n"
+        f"💤 پیام بازگشت مشتری: {'روشن ✅' if setting_on('winback_enabled') else 'خاموش ⛔'}"
+        f" • روزها: <b>{setting('winback_stages', '3,10')}</b>"
+        f" • کد: <b>{setting_int('winback_coupon_percent', 10)}٪</b>\n"
         f"⚠️ هشدار مصرف: <b>{setting_int('usage_alert_percent', 80)}٪</b>\n"
         f"➕ قیمت هر گیگ اضافه: <b>{money(setting_int('quota_addon_price_per_gb', 20000))}</b>\n"
         f"📦 گزینه‌های حجم اضافه: <b>{','.join(str(x) for x in setting_csv_ints('quota_addon_options', '1,2,5'))}</b> گیگ",
@@ -244,6 +259,21 @@ async def render_lifecycle_settings(q):
                 InlineKeyboardButton("📦 گزینه‌ها", callback_data="a:lifeprompt:quota_options"),
             ],
             [InlineKeyboardButton("♻️ مهلت بعد از انقضا", callback_data="a:lifeprompt:grace")],
+            [
+                InlineKeyboardButton(
+                    "💤 پیام بازگشت مشتری: " + ("روشن ✅" if setting_on("winback_enabled") else "خاموش ⛔"),
+                    callback_data="a:lifetoggle:winback_enabled",
+                ),
+            ],
+            [
+                InlineKeyboardButton("💤 روزهای بازگشت", callback_data="a:lifeprompt:wb_stages"),
+                InlineKeyboardButton("🎟 درصد کد", callback_data="a:lifeprompt:wb_percent"),
+            ],
+            [InlineKeyboardButton("⏳ اعتبار کد بازگشت", callback_data="a:lifeprompt:wb_days")],
+            [
+                InlineKeyboardButton("🧪 پیگیری بعد از تست (روز)", callback_data="a:lifeprompt:ts_days"),
+                InlineKeyboardButton("🎟 درصد کد تست", callback_data="a:lifeprompt:ts_percent"),
+            ],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )
