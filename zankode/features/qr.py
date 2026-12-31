@@ -44,7 +44,7 @@ def qr_png(payload: str, box_size: int = 8, border: int = 2) -> bytes:
         border=max(0, min(8, int(border))),
     )
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.save(buf, "PNG")
     return buf.getvalue()
 
 
