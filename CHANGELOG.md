@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.8 — 2026-12-31
+
+### Fixed
+- **3X-UI client update payload, final field**: only `allowedIPs` is a `[]string`; `forwardedPorts` is a plain string on the update struct (`cannot unmarshal array into ... forwardedPorts of type string`). 2.2.7 had converted both — reverted the second. Verified against the live panel: an idempotent re-stamp of order #44 now succeeds and reads back the same comment.
+
 ## 2.2.7 — 2026-12-31
 
 ### Fixed

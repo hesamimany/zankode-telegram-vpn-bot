@@ -569,18 +569,17 @@ class XUIClient:
         # tripping the payload verbatim therefore fails for every edit; coerce.
         if client.get("id") is not None and not isinstance(client.get("id"), str):
             client["id"] = str(client["id"])
-        # 3X-UI's GET returns the list-typed client fields as plain strings
-        # ("" for empty) while the update payload unmarshals them into []string
-        # ("cannot unmarshal string into Go struct field
-        # clientPayloadWithHwid.allowedIPs of type []string"). Normalise both.
-        for key in ("allowedIPs", "forwardedPorts"):
-            value = client.get(key)
-            if isinstance(value, str):
-                client[key] = [
-                    part.strip()
-                    for part in value.replace(",", ";").split(";")
-                    if part.strip()
-                ]
+        # 3X-UI's GET returns ``allowedIPs`` as a plain string ("" for empty)
+        # while the update payload unmarshals it into []string ("cannot unmarshal
+        # string into Go struct field clientPayloadWithHwid.allowedIPs of type
+        # []string"). ``forwardedPorts`` stays a string in the same payload.
+        allowed = client.get("allowedIPs")
+        if isinstance(allowed, str):
+            client["allowedIPs"] = [
+                part.strip()
+                for part in allowed.replace(",", ";").split(";")
+                if part.strip()
+            ]
         payload = await self._modern_request(
             "POST", f"panel/api/clients/update/{quote(email, safe='')}", json_body=client
         )
