@@ -18,7 +18,7 @@ from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
 from ..storage import is_postgres, setting
-from ..utils import esc, jalali_date, now
+from ..utils import esc, iran_now, jalali_date, now
 
 _HEARTBEAT_FILE = ".zankode_heartbeat.json"
 _HEARTBEAT_MAX_AGE = 2 * OPERATIONS_CHECK_SECONDS + 300

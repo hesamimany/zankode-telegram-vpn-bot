@@ -34,6 +34,21 @@ class MetricsTextTests(unittest.TestCase):
         self.assertIn("zankode_active_services", text)
         self.assertIn("# TYPE zankode_errors_total gauge", text)
 
+    def test_order_status_series_is_emitted(self):
+        storage.upsert_user(SimpleNamespace(id=991, username="m", full_name="M"))
+        ts = storage.now()
+        with storage.db() as c:
+            pid = int(c.execute(
+                "INSERT INTO plans(title,price,description,duration_days,provision_mode,"
+                "xui_inbound_ids,xui_traffic_gb,xui_ip_limit,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("plan-m", 50000, "", 30, "inventory", "", 0, 1, ts, ts),
+            ).lastrowid)
+        oid = int(storage.create_order(991, storage.get_plan(pid)))
+        storage.update_status(oid, storage.COMPLETED, completed=True, approved=True)
+        text = observability.metrics_text()
+        self.assertIn('zankode_order_status_total{status="completed"}', text)
+
     def test_error_counts_are_exposed(self):
         observability.record_error(RuntimeError("x"), where="unhandled")
         text = observability.metrics_text()
