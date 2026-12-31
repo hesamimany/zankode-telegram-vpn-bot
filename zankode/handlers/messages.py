@@ -1433,6 +1433,65 @@ async def admin_action(update, context, a) -> bool:
         await return_to_screen(context, aid, m, "a:crypto")
         return True
 
+    if name == "settings_search":
+        if not m.text or not m.text.strip():
+            await m.reply_text("عبارت جستجو را بفرست.")
+            return True
+        from ..features import settings_admin as sa
+        term = m.text.strip()
+        hits = sa.search(term)
+        clear_action(aid)
+        if not hits:
+            await m.reply_text(
+                f"🔍 نتیجه‌ای برای «{esc(term[:60])}» پیدا نشد.",
+                reply_markup=admin_kb(aid),
+            )
+            return True
+        lines = [f"🔍 <b>نتیجه جستجوی تنظیمات:</b> <code>{esc(term[:60])}</code>", ""]
+        for key, value in hits:
+            shown = value if len(value) <= 120 else value[:120] + "…"
+            lines.append(f"• <code>{esc(key)}</code> = {esc(shown) or '—'}")
+        lines.append("")
+        lines.append("برای تغییر، از صفحه‌ی همان بخش استفاده کن.")
+        await m.reply_text(
+            premium_html("\n".join(lines)),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⚙️ تنظیمات", callback_data="a:settings")],
+                [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
+            ]),
+        )
+        return True
+
+    if name == "settings_import":
+        if not m.text or not m.text.strip():
+            await m.reply_text("JSON تنظیمات را بفرست.")
+            return True
+        from ..features import settings_admin as sa
+        applied, errors = sa.import_json(m.text)
+        clear_action(aid)
+        lines = ["📥 <b>ورود تنظیمات</b>", ""]
+        lines.append(f"✅ اعمال‌شده: <b>{len(applied)}</b>")
+        if applied:
+            lines.append("• " + ", ".join(f"<code>{esc(k)}</code>" for k in applied[:12]))
+        if errors:
+            lines.append("")
+            lines.append(f"⛔ رد‌شده: <b>{len(errors)}</b>")
+            lines.extend(f"• {esc(e)}" for e in errors[:8])
+        if applied:
+            try:
+                audit(aid, "settings_import", f"applied={len(applied)};errors={len(errors)}")
+            except Exception:
+                pass
+        await m.reply_text(
+            premium_html("\n".join(lines)),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⚙️ تنظیمات", callback_data="a:settings")],
+            ]),
+        )
+        return True
+
     if name == "setting":
         if not m.text or not m.text.strip():
             return True
