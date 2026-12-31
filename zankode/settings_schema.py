@@ -121,6 +121,9 @@ SCHEMA: dict[str, SettingSpec] = {
     "trial_followup_days": _i("2", 0, 30),
     "trial_followup_percent": _i("10", 0, 90),
     "trial_followup_coupon_days": _i("7", 1, 60),
+    # flood guard
+    "flood_new_user_per_min": _i("0", 0, 100000),
+    "flood_alerted_at": _s("", 40),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
