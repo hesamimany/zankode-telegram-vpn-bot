@@ -65,6 +65,31 @@ class UpdateClientPayloadTests(unittest.IsolatedAsyncioTestCase):
         await xui.update_client("zk_1_1", comment="x")
         self.assertEqual(seen["body"]["id"], "abc")
 
+    async def test_string_list_fields_become_arrays(self):
+        seen = {}
+
+        def handler(request: httpx.Request):
+            path = request.url.path
+            if "/panel/api/clients/get/" in path:
+                return httpx.Response(200, json={"success": True, "obj": {
+                    "client": {"id": 7, "email": "zk_1_1", "uuid": "u-1", "subId": "s",
+                               "allowedIPs": "", "forwardedPorts": "8080;8443",
+                               "totalGB": 0, "expiryTime": 0, "limitIp": 0, "enable": True},
+                    "inboundIds": [1],
+                }})
+            if "/panel/api/clients/update/" in path:
+                seen["body"] = json.loads(request.content.decode())
+                return httpx.Response(200, json={"success": True, "obj": None})
+            return httpx.Response(404, text="unexpected")
+
+        xui = XUIClient(
+            XUISettings(base_url="https://panel.example", api_token="t", api_mode="modern"),
+            transport=httpx.MockTransport(handler),
+        )
+        await xui.update_client("zk_1_1", comment="c")
+        self.assertEqual(seen["body"]["allowedIPs"], [])
+        self.assertEqual(seen["body"]["forwardedPorts"], ["8080", "8443"])
+
 
 if __name__ == "__main__":
     unittest.main()
