@@ -181,6 +181,7 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
         ],
         [user_menu_button("referral", lab("btn.referral"), callback_data="u:referral", style="success")],
         [user_menu_button("test", _test_button_title(uid), callback_data="u:test", style="primary")],
+        [user_button(lab("btn.settings"), callback_data="u:settings", style="primary")],
     ]
 
     # Only offered when the owner has switched the wheel on; a disabled feature

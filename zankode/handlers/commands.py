@@ -7,6 +7,33 @@ from ..storage import *
 from ..ui import *
 from ..services import *
 
+async def send_language_picker(message, u, *, was_known: bool = False) -> None:
+    """Ask the language explicitly (default is the shop language, fa)."""
+    lines = [
+        "🌐 <b>زبان خود را انتخاب کن</b>",
+        "Choose your language",
+    ]
+    if not was_known:
+        welcome = str(setting("welcome_text") or "").strip()
+        if welcome:
+            lines.append("")
+            lines.append(esc(welcome))
+    kb = InlineKeyboardMarkup([[
+        user_button("🇮🇷 فارسی", callback_data="u:setlang:fa", style="success"),
+        user_button("🇬🇧 English", callback_data="u:setlang:en", style="primary"),
+    ]])
+    await message.reply_text(premium_html("\n".join(lines)), parse_mode="HTML", reply_markup=kb)
+
+
+async def cmd_lang(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """``/lang`` — reshow the language picker."""
+    u = update.effective_user
+    upsert_user(u)
+    if not await access_ok(update):
+        return
+    await send_language_picker(update.effective_message, u, was_known=True)
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     was_known = get_user(u.id) is not None
@@ -27,17 +54,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             log.warning("flood guard failed", exc_info=True)
     upsert_user(u)
-    # Admins are skipped on purpose: their digest and panel language follow the
-    # shop-wide ui_language unless they pick one from u:lang, so an English
-    # Telegram client never switches the owner to English by accident.
-    try:
-        if not user_language(u.id) and not is_admin(u.id):
-            from ..i18n import detect_language
-            chosen = detect_language(getattr(u, "language_code", ""))
-            if chosen:
-                set_user_language(u.id, chosen)
-    except Exception:
-        log.warning("could not record user language uid=%s", getattr(u, "id", "?"), exc_info=True)
 
     if update.effective_chat and update.effective_chat.type != "private":
         await access_ok(update)
@@ -66,6 +82,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.warning("campaign visit failed code=%s", code, exc_info=True)
 
     if not await access_ok(update):
+        return
+
+    # Language onboarding: the default is the shop language (fa). A customer who
+    # has never chosen one is asked explicitly instead of guessing from the
+    # Telegram client locale; u:setlang:<code> stores the answer and opens home.
+    if not user_language(u.id):
+        await send_language_picker(update.effective_message, u, was_known=was_known)
         return
 
     # One header for the whole home screen (see ui.home_text): status first,

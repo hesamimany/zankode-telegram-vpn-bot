@@ -17,9 +17,11 @@ from zankode.handlers import commands
 class _Message:
     def __init__(self):
         self.sent = []
+        self.kwargs = []
 
     async def reply_text(self, text, **kwargs):
         self.sent.append(text)
+        self.kwargs.append(kwargs)
         return SimpleNamespace(message_id=1)
 
 
@@ -56,23 +58,52 @@ class StartLanguageTests(unittest.TestCase):
             asyncio.run(commands.start(update, context))
         return update
 
-    def test_customer_language_is_auto_detected(self):
-        self._run_start(1201, language_code="en-US")
-        self.assertEqual(storage.user_language(1201), "en")
+    def test_first_start_asks_language_instead_of_guessing(self):
+        update = self._run_start(1201, language_code="en-US")
+        self.assertEqual(storage.user_language(1201), "")
+        msgs = update.effective_message
+        self.assertIn("Choose your language", msgs.sent[-1])
+        kb = msgs.kwargs[-1].get("reply_markup")
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("u:setlang:fa", cbs)
+        self.assertIn("u:setlang:en", cbs)
+        # default shop language stays fa until the customer chooses
+        from zankode.i18n import language_for
 
-    def test_admin_keeps_the_shop_default(self):
+        self.assertEqual(language_for(1201), "fa")
+
+    def test_admin_is_asked_too_and_default_is_fa(self):
+        from zankode.i18n import language_for
+
         self._run_start(1202, is_admin=True, language_code="en-US")
         self.assertEqual(storage.user_language(1202), "")
-        from zankode.i18n import language_for
-
         self.assertEqual(language_for(1202), "fa")
 
-    def test_admin_can_still_choose_explicitly(self):
-        from zankode.i18n import language_for
+    def test_choosing_language_persists_and_opens_home(self):
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
 
-        self._run_start(1203, is_admin=True, language_code="en-US")
-        storage.set_user_language(1203, "en")
-        self.assertEqual(language_for(1203), "en")
+        from zankode.handlers import user as user_handlers
+
+        storage.upsert_user(SimpleNamespace(id=1203, username="x", full_name="X"))
+        q = SimpleNamespace(
+            from_user=SimpleNamespace(id=1203, first_name="X", full_name="X", last_name="", username="x"),
+            data="u:setlang:en",
+            message=SimpleNamespace(chat=SimpleNamespace(id=1203)),
+            edit_message_text=AsyncMock(),
+            answer=AsyncMock(),
+        )
+        context = SimpleNamespace(bot=AsyncMock(), application=SimpleNamespace(bot_data={}))
+        edit_mock = AsyncMock()
+        with patch.object(user_handlers, "edit", edit_mock), \
+             patch.object(user_handlers, "answer", AsyncMock()):
+            asyncio.run(user_handlers.user_callback(q, context, "u:setlang:en"))
+        self.assertEqual(storage.user_language(1203), "en")
+        self.assertTrue(edit_mock.await_args)
+        kb = edit_mock.await_args.args[2]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Buy a plan" in lbl for lbl in labels), labels)
 
 
 if __name__ == "__main__":

@@ -561,6 +561,21 @@ async def user_callback(q, context, data: str):
         )
         return
 
+    if data.startswith("u:setlang:"):
+        from ..i18n import CATALOG, t_user
+
+        code = data.rsplit(":", 1)[1].strip().lower()
+        if code not in CATALOG:
+            await answer(q, "زبان پشتیبانی نمی‌شود.", True)
+            return
+        set_user_language(uid, code)
+        audit(uid, "user_language", code)
+        await answer(
+            q, t_user(uid, "lang.saved", name=t_user(uid, f"lang.{code}")), False
+        )
+        await edit(q, home_text(int(uid)), main_kb(int(uid)))
+        return
+
     if data == "u:settings":
         from ..features import profile as profile_mod
 
@@ -644,16 +659,18 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:services":
+        from ..i18n import t_user
+
         services = delivered_services(uid)
         gifts = received_gifts(uid)
         if not services and not gifts:
             await edit(
                 q,
-                "💎 <b>سرویس‌های فعال شما</b>\n\n"
-                "در حال حاضر هیچ سرویس تحویل‌شده‌ای در حساب شما ثبت نشده است.",
+                f"{t_user(uid, 'services.title_empty')}\n\n"
+                f"{t_user(uid, 'services.empty')}",
                 InlineKeyboardMarkup([
-                    [user_button("🛒 خرید سرویس", callback_data="u:plans", style="primary", icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID)],
-                    [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
+                    [user_button(f"🛒 {t_user(uid, 'btn.shop')}", callback_data="u:plans", style="primary", icon_custom_emoji_id=CUSTOM_EMOJI_SHOP_ID)],
+                    [user_button(t_user(uid, "btn.home"), callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)],
                 ])
             )
             return
@@ -663,7 +680,7 @@ async def user_callback(q, context, data: str):
             exp = parse_db_dt(o["expires_at"])
             active = bool(exp and exp > iran_now() and service_state(o) == "فعال ✅")
             active_n += int(active)
-            tail = f"تا {jalali_date(exp)}" if exp else "تحویل‌شده"
+            tail = t_user(uid, "services.until", date=jalali_date(exp)) if exp else t_user(uid, "services.delivered")
             if int(o["auto_renew"] or 0):
                 tail += " • 🔁"
             rows.append([
@@ -683,21 +700,21 @@ async def user_callback(q, context, data: str):
             remote_ok = str(g["xui_remote_status"] or "active") == "active"
             active = bool(exp and exp > iran_now() and remote_ok)
             active_n += int(active)
-            tail = f"تا {jalali_date(exp)}" if exp else "هدیه"
+            tail = t_user(uid, "services.until", date=jalali_date(exp)) if exp else t_user(uid, "services.gift")
             rows.append([
                 user_button(
-                    f"🎁 هدیه • {g['plan_title']} • {tail}",
+                    t_user(uid, "services.gift_item", plan=g['plan_title'], tail=tail),
                     callback_data=f"u:giftservice:{g['id']}",
                     style="success" if active else "danger",
                     icon_custom_emoji_id=CUSTOM_EMOJI_COUPON_ID,
                 )
             ])
-        rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)])
+        rows.append([user_button(t_user(uid, "btn.home"), callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)])
         await edit(
             q,
-            "💎 <b>سرویس‌های شما</b>\n\n"
-            f"🟢 فعال: <b>{active_n}</b> • خریدهای خودت: <b>{len(services)}</b> • هدیه دریافتی: <b>{len(gifts)}</b>\n"
-            "برای مشاهده جزئیات، سرویس را انتخاب کنید:",
+            f"{t_user(uid, 'services.title')}\n\n"
+            + t_user(uid, "services.summary", active=active_n, own=len(services), gifts=len(gifts)) + "\n"
+            + t_user(uid, "services.pick"),
             InlineKeyboardMarkup(rows)
         )
         return
