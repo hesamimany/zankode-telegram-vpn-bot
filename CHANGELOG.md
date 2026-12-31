@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.10 — 2026-12-31
+
+### Changed
+- **Monolith sweep, slice 2**: plans/products/categories persistence moves to `features/catalog_store.py` (storage.py is now 4297 lines, down from 5015 before the sweep); every name stays re-exported from `storage`.
+- **Home screen and main menu follow the customer's language** (`home.*` + more `btn.*` keys, fa/en): `home_text()`, `main_kb(uid)` and `_test_button_title(uid)` now use `t_user`, with the Persian output unchanged. The test button carries the localized "Free test — <category>" label.
+
 ## 2.2.9 — 2026-12-31
 
 ### Changed
