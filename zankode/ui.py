@@ -121,10 +121,12 @@ def _test_label() -> str:
         return ""
 
 
-def _test_button_title() -> str:
+def _test_button_title(uid: int = 0) -> str:
     """Main-menu label: category only — quota/time live on the test page."""
+    from .i18n import t_user
+
     label = _test_label()
-    return f"اکانت تست — {label}" if label else "اکانت تست"
+    return t_user(uid, "btn.test_with", label=label) if label else t_user(uid, "btn.test")
 
 
 def home_text(uid: int, *, intro: str = "") -> str:
@@ -134,6 +136,8 @@ def home_text(uid: int, *, intro: str = "") -> str:
     instruction line. ``intro`` carries the admin welcome text and is only
     passed for a user who has never seen the bot before.
     """
+    from .i18n import t_user
+
     stats = account_stats(uid) if uid else {"delivered": 0, "pending": 0}
     balance = wallet_balance(uid) if uid else 0
     unread = ticket_unread_for_user(uid) if uid else 0
@@ -141,11 +145,11 @@ def home_text(uid: int, *, intro: str = "") -> str:
     lines = [
         f"🛍️ <b>{esc(brand())}</b>",
         divider(),
-        f"💰 موجودی: <b>{money(balance)}</b>",
-        f"💎 سرویس فعال: <b>{stats['delivered']}</b> · ⏳ در انتظار: <b>{stats['pending']}</b>",
+        t_user(uid, "home.balance", amount=money(balance)),
+        t_user(uid, "home.active_stats", active=stats["delivered"], pending=stats["pending"]),
     ]
     if unread:
-        lines.append(f"🎫 تیکت باز: <b>{unread}</b>")
+        lines.append(t_user(uid, "home.open_tickets", count=unread))
 
     text = "\n".join(lines)
     if intro:
@@ -154,24 +158,29 @@ def home_text(uid: int, *, intro: str = "") -> str:
 
 
 def main_kb(uid: int) -> InlineKeyboardMarkup:
+    from .i18n import t_user
+
+    def lab(key: str, **kw) -> str:
+        return t_user(uid, key, **kw)
+
     unread = ticket_unread_for_user(uid) if uid else 0
-    support_title = f"پشتیبانی ({unread})" if unread else "پشتیبانی"
+    support_title = lab("btn.support_count", count=unread) if unread else lab("btn.support")
     rows = [
-        [user_menu_button("shop", "خرید سرویس", callback_data="u:plans", style="primary")],
+        [user_menu_button("shop", lab("btn.shop"), callback_data="u:plans", style="primary")],
         [
-            user_menu_button("account", "حساب من", callback_data="u:account", style="success"),
-            user_menu_button("services", "سرویس‌های من", callback_data="u:services", style="success"),
+            user_menu_button("account", lab("btn.account"), callback_data="u:account", style="success"),
+            user_menu_button("services", lab("btn.services"), callback_data="u:services", style="success"),
         ],
         [
-            user_menu_button("wallet", "شارژ حساب / کیف پول", callback_data="u:wallet", style="success"),
-            user_menu_button("gift", "دریافت هدیه", callback_data="u:gift", style="primary"),
+            user_menu_button("wallet", lab("btn.wallet"), callback_data="u:wallet", style="success"),
+            user_menu_button("gift", lab("btn.gift"), callback_data="u:gift", style="primary"),
         ],
         [
-            user_menu_button("orders", "سفارش‌ها", callback_data="u:orders", style="primary"),
+            user_menu_button("orders", lab("btn.orders"), callback_data="u:orders", style="primary"),
             user_menu_button("support", support_title, callback_data="u:support", style="danger"),
         ],
-        [user_menu_button("referral", "دعوت دوستان", callback_data="u:referral", style="success")],
-        [user_menu_button("test", _test_button_title(), callback_data="u:test", style="primary")],
+        [user_menu_button("referral", lab("btn.referral"), callback_data="u:referral", style="success")],
+        [user_menu_button("test", _test_button_title(uid), callback_data="u:test", style="primary")],
     ]
 
     # Only offered when the owner has switched the wheel on; a disabled feature
@@ -179,7 +188,7 @@ def main_kb(uid: int) -> InlineKeyboardMarkup:
     if setting_on("wheel_enabled"):
         rows.insert(
             5,
-            [user_menu_button("wheel", "گردونه شانس", callback_data="u:wheel", style="primary")],
+            [user_menu_button("wheel", lab("btn.wheel"), callback_data="u:wheel", style="primary")],
         )
 
     # Admin panel remains visually/structurally unchanged.
