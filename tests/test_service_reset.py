@@ -22,6 +22,9 @@ class _FakeXUI:
     def __init__(self, *args, **kwargs):
         pass
 
+    def subscription_url(self, sub_id, email=""):
+        return f"https://sub.example/sub/{sub_id}"
+
     async def update_client(self, email, **changes):
         _FakeXUI.calls.append((email, changes))
         return {"success": True}
@@ -75,8 +78,43 @@ class ResetFlowTests(_ResetBase):
         email, changes = _FakeXUI.calls[0]
         self.assertEqual(email, "zk_601_1")
         self.assertTrue(changes["uuid"])
+        self.assertTrue(changes["subId"])
+        self.assertNotEqual(changes["subId"], "sub123")
         row = storage.xui_service_for_order(self.oid)
         self.assertEqual(str(row["client_uuid"]), changes["uuid"])
+        self.assertEqual(str(row["sub_id"]), changes["subId"])
+
+    def test_subscription_url_in_delivered_config_is_rewritten(self):
+        import asyncio
+
+        with storage.db() as c:
+            c.execute(
+                "UPDATE orders SET delivered_config=? WHERE id=?",
+                ("https://sub.example/sub/sub123", self.oid),
+            )
+        ok, message = asyncio.run(self._reset())
+        self.assertTrue(ok, message)
+        row = storage.xui_service_for_order(self.oid)
+        order = storage.get_order(self.oid)
+        self.assertEqual(
+            str(order["delivered_config"]),
+            f"https://sub.example/sub/{row['sub_id']}",
+        )
+        self.assertIn("لینک اشتراک قبلی", message)
+
+    def test_raw_config_text_is_not_rewritten(self):
+        import asyncio
+
+        with storage.db() as c:
+            c.execute(
+                "UPDATE orders SET delivered_config=? WHERE id=?",
+                ("vless://uuid@host:443#x", self.oid),
+            )
+        asyncio.run(self._reset())
+        self.assertEqual(
+            str(storage.get_order(self.oid)["delivered_config"]),
+            "vless://uuid@host:443#x",
+        )
 
     def test_audit_row_is_written(self):
         import asyncio

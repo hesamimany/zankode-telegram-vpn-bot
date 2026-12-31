@@ -16,6 +16,7 @@ the old credential).
 from __future__ import annotations
 
 import logging
+import secrets
 import uuid
 from datetime import timedelta
 from typing import Optional
@@ -95,24 +96,45 @@ async def reset_service_link(order_id: int, actor_uid: int) -> tuple[bool, str]:
         return False, reason
 
     email = str(svc["client_email"] or "").strip()
+    old_sub_id = str(svc["sub_id"] or "").strip()
     new_uuid = str(uuid.uuid4())
+    # Rotate the subscription id as well: the URL is /sub/<sub_id>, so leaving
+    # it in place would keep a leaked link alive (it would simply serve the new
+    # UUID). A new sub_id makes the old URL dead immediately.
+    new_sub_id = secrets.token_urlsafe(12).replace("-", "").replace("_", "")[:20]
     try:
         from ..xui import XUIClient
 
         xui = XUIClient()
         if not xui.configured:
             return False, "ارتباط با پنل تنظیم نشده است؛ لینک قبلی تغییر نکرد."
-        await xui.update_client(email, uuid=new_uuid)
+        await xui.update_client(email, uuid=new_uuid, subId=new_sub_id)
     except Exception:
         log.warning("service reset failed order=%s", root_id, exc_info=True)
         return False, "ارتباط با پنل برقرار نشد؛ لینک قبلی دست‌نخورده است. کمی بعد دوباره تلاش کن."
 
+    old_sub_url = ""
+    new_sub_url = ""
+    try:
+        old_sub_url = str(xui.subscription_url(old_sub_id, email) or "").strip()
+        new_sub_url = str(xui.subscription_url(new_sub_id, email) or "").strip()
+    except Exception:
+        pass
+
     try:
         with db() as c:
             c.execute(
-                "UPDATE xui_services SET client_uuid=?, updated_at=? WHERE order_id=?",
-                (new_uuid, now(), root_id),
+                "UPDATE xui_services SET client_uuid=?, sub_id=?, updated_at=? WHERE order_id=?",
+                (new_uuid, new_sub_id, now(), root_id),
             )
+            # The delivered text is the customer's subscription URL: keep it in
+            # step so 📡 لینک اشتراک / QR show the new link, not the dead one.
+            if old_sub_url and new_sub_url and old_sub_url != new_sub_url:
+                c.execute(
+                    "UPDATE orders SET delivered_config=?, updated_at=? "
+                    "WHERE delivered_config=? AND (id=? OR service_root_order_id=?)",
+                    (new_sub_url, now(), old_sub_url, root_id, root_id),
+                )
     except Exception:
         pass
     try:
@@ -121,5 +143,13 @@ async def reset_service_link(order_id: int, actor_uid: int) -> tuple[bool, str]:
         await restamp_xui_comment(root_id)
     except Exception:
         pass
-    audit(actor_uid, RESET_ACTION, f"root={root_id};uuid={new_uuid[:8]}")
-    return True, "لینک سرویس بازنشانی شد؛ کانفیگ قبلی دیگر کار نمی‌کند."
+    audit(
+        actor_uid,
+        RESET_ACTION,
+        f"root={root_id};uuid={new_uuid[:8]};sub={new_sub_id[:6]}",
+    )
+    return (
+        True,
+        "لینک سرویس بازنشانی شد؛ کانفیگ و لینک اشتراک قبلی از کار افتادند. "
+        "از «📡 لینک اشتراک» لینک جدید را بردار.",
+    )
