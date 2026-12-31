@@ -530,6 +530,11 @@ async def operations_watch_loop(app: Application):
                 await run_in_thread(process_loyalty_daily)
             except Exception:
                 log.warning("loyalty daily pass failed", exc_info=True)
+            try:
+                from .features.reconcile import process_reconcile
+                await process_reconcile(app.bot)
+            except Exception:
+                log.warning("reconcile pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)

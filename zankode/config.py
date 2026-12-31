@@ -121,6 +121,8 @@ DEFAULTS = {
     # New-account flood allowance per minute (0 = off) + last owner alert time.
     "flood_new_user_per_min": "0",
     "flood_alerted_at": "",
+    # Daily panel/DB reconcile marker (features/reconcile.py).
+    "reconcile_last_day": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).
