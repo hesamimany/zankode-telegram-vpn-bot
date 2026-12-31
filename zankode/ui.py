@@ -1114,12 +1114,41 @@ def ticket_priority_text(t) -> str:
 def ticket_status_text(t) -> str:
     return TICKET_STATUS_LABELS.get(str(t["status"] or "open"), "باز")
 
+def ticket_age_badge(t, *, now_dt=None) -> str:
+    """``⏳ 2h`` for an open ticket nobody has claimed yet ("" otherwise)."""
+    if str(t["status"] or "") != "open":
+        return ""
+    try:
+        if int(t["assigned_to"] or 0):
+            return ""
+    except (KeyError, IndexError, TypeError):
+        pass
+    try:
+        from datetime import timedelta
+
+        from .utils import iran_now, parse_db_dt
+
+        created = parse_db_dt(str(t["created_at"] or ""))
+        if created is None:
+            return ""
+        minutes = int(((now_dt or iran_now()) - created).total_seconds() // 60)
+    except Exception:
+        return ""
+    if minutes < 60:
+        return ""
+    if minutes < 24 * 60:
+        return f"⏳ {minutes // 60}h"
+    return f"⏳ {minutes // (24 * 60)}d"
+
+
 def ticket_list_label(t) -> str:
     dot = "🔴 " if int(t["unread_admin"] or 0) else ""
     icon = TICKET_PRIORITY_ICONS.get(str(t["priority"] or "normal"), "🟡")
     name = str(t["full_name"] or "کاربر")[:18]
     cat = ticket_category_text(t)
-    return f"{dot}{icon} #{t['id']} • {cat} • {name}"
+    age = ticket_age_badge(t)
+    tail = f" • {age}" if age else ""
+    return f"{dot}{icon} #{t['id']} • {cat} • {name}{tail}"
 
 def ticket_message_line(m, *, for_admin: bool = False, user_name: str = "کاربر") -> str:
     direction = str(m["direction"] or "in")
