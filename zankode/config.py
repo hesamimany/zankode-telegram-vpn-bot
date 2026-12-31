@@ -126,6 +126,8 @@ DEFAULTS = {
     # Owner alerting (features/owner_alerts.py): error-spike threshold + baselines.
     "owner_alert_error_spike": "10",
     "owner_alert_error_baseline": "0",
+    # Monthly restore drill marker (features/restore_drill.py).
+    "restore_drill_last_month": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).

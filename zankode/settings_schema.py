@@ -127,6 +127,7 @@ SCHEMA: dict[str, SettingSpec] = {
     "reconcile_last_day": _s("", 40),
     "owner_alert_error_spike": _i("10", 1, 100000),
     "owner_alert_error_baseline": _s("0", 40),
+    "restore_drill_last_month": _s("", 40),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
