@@ -1306,6 +1306,8 @@ async def user_callback(q, context, data: str):
                 user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
                 user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
             ])
+        if not int(o["is_gift"] or 0) and xui_service_for_order(int(o["id"])):
+            live_rows.append([user_button("♻️ بازنشانی لینک", callback_data=f"u:svcreset:{oid}", style="danger")])
         try:
             from ..features.usage import quota_addon_options, quota_price_per_gb
             if quota_price_per_gb() > 0 and quota_addon_options() and not int(o["is_gift"] or 0):
@@ -1334,6 +1336,67 @@ async def user_callback(q, context, data: str):
             f"📱 IP Limit: <b>{st.limit_ip}</b>\n"
             f"📅 انقضا: <b>{expiry}</b>",
             InlineKeyboardMarkup(live_rows)
+        )
+        return
+
+    if data.startswith("u:svcreset:"):
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != int(uid)
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+            or not xui_service_for_order(int(o["id"]))
+        ):
+            await answer(q, "این سرویس قابل بازنشانی نیست.", True)
+            return
+        root_oid = service_root_id(int(o["id"]))
+        await edit(
+            q,
+            "♻️ <b>بازنشانی لینک سرویس</b>\n\n"
+            "با این کار یک شناسه جدید برای سرویس ساخته می‌شود:\n"
+            "• کانفیگ/لینک قبلی <b>از کار می‌افتد</b> و باید دوباره لینک را در برنامه اضافه کنی.\n"
+            "• حجم و زمان باقی‌مانده <b>تغییر نمی‌کند</b>.\n"
+            "• هر سرویس تا ۲۴ ساعت یک‌بار بازنشانی می‌شود.\n\n"
+            "مطمئنی؟",
+            InlineKeyboardMarkup([
+                [user_button("✅ تأیید و بازنشانی", callback_data=f"u:svcresetok:{root_oid}", style="danger")],
+                [user_button("↩️ سفارش", callback_data=f"u:order:{root_oid}", style="primary")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:svcresetok:"):
+        if rate_limit(context, uid, "svcreset", 10.0):
+            await answer(q, "کمی صبر کن و دوباره تلاش کن.", True)
+            return
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if not o or int(o["user_id"]) != int(uid):
+            await answer(q, "این سرویس قابل بازنشانی نیست.", True)
+            return
+        from ..features.service_reset import reset_service_link
+
+        ok, message = await reset_service_link(int(oid), int(uid))
+        if not ok:
+            await edit(
+                q,
+                f"♻️ <b>بازنشانی لینک سرویس</b>\n\n{esc(message)}",
+                InlineKeyboardMarkup([
+                    [user_button("↩️ سرویس", callback_data=f"u:xui:{oid}", style="primary")],
+                    [user_button("🎫 پشتیبانی", callback_data="u:support", style="danger")],
+                ]),
+            )
+            return
+        await edit(
+            q,
+            f"♻️ <b>بازنشانی لینک سرویس</b>\n\n{esc(message)}\n\n"
+            "از بخش «📡 لینک اشتراک» لینک تازه را بردار و در برنامه اضافه کن.",
+            InlineKeyboardMarkup([
+                [user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success")],
+                [user_button("↩️ سرویس", callback_data=f"u:xui:{oid}", style="primary")],
+            ]),
         )
         return
 
@@ -1630,6 +1693,8 @@ async def user_callback(q, context, data: str):
                         user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
                         user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
                     ])
+                if xui_service_for_order(int(o["id"])):
+                    rows.append([user_button("♻️ بازنشانی لینک", callback_data=f"u:svcreset:{oid}", style="danger")])
                 if o["delivered_file_id"] or (o["delivered_config"] and len(str(o["delivered_config"])) > 1800):
                     rows.append([user_button("🔐 دریافت دوباره کانفیگ", callback_data=f"u:config:{oid}", style="primary")])
                 if o["delivered_config"]:
