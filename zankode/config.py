@@ -571,10 +571,53 @@ class _CorrelationFilter(logging.Filter):
         return True
 
 
-logging.basicConfig(
-    format="%(asctime)s | %(levelname)s | [%(corr)s] | %(name)s | %(message)s",
-    level=logging.INFO,
-)
+TEXT_LOG_FORMAT = "%(asctime)s | %(levelname)s | [%(corr)s] | %(name)s | %(message)s"
+
+
+class _JsonLogFormatter(logging.Formatter):
+    """One JSON object per line (``LOG_FORMAT=json``) for log shippers."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        try:
+            payload: dict[str, Any] = {
+                "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
+                "level": record.levelname,
+                "logger": record.name,
+                "cid": str(getattr(record, "corr", "-")),
+                "msg": record.getMessage(),
+            }
+            if record.exc_info:
+                payload["exc"] = self.formatException(record.exc_info)
+            if record.stack_info:
+                payload["stack"] = self.formatStack(record.stack_info)
+            return json.dumps(payload, ensure_ascii=False)
+        except Exception:
+            return json.dumps(
+                {"level": record.levelname, "msg": str(record.msg)}, ensure_ascii=False
+            )
+
+
+def setup_logging(fmt: Optional[str] = None) -> str:
+    """(Re)configure the root logger; returns the format actually applied.
+
+    ``fmt`` defaults to the ``LOG_FORMAT`` env var: ``json`` emits one JSON
+    object per line (``ts``, ``level``, ``logger``, ``cid``, ``msg``, optional
+    ``exc``), anything else keeps the plain line ``docker logs`` already uses.
+    Secret redaction and the correlation id filter stay attached either way.
+    """
+    chosen = str(fmt if fmt is not None else os.getenv("LOG_FORMAT", "text")).strip().lower()
+    if chosen not in {"text", "json"}:
+        chosen = "text"
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+    handler = logging.StreamHandler()
+    handler.setFormatter(_JsonLogFormatter() if chosen == "json" else logging.Formatter(TEXT_LOG_FORMAT))
+    handler.addFilter(_SecretRedactionFilter())
+    handler.addFilter(_CorrelationFilter())
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    return chosen
 
 # Avoid logging Telegram HTTP request URLs at INFO level.
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -602,9 +645,9 @@ class _SecretRedactionFilter(logging.Filter):
             pass
         return True
 
-for _handler in logging.getLogger().handlers:
-    _handler.addFilter(_SecretRedactionFilter())
-    _handler.addFilter(_CorrelationFilter())
+# Install the console handler (LOG_FORMAT=json switches the formatter) once the
+# redaction and correlation filters exist.
+setup_logging()
 
 log = logging.getLogger("zankode-vpn")
 

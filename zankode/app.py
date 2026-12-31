@@ -28,6 +28,12 @@ from .handlers.admin_views import schedule_unfinished_broadcasts
 
 async def errors(update: object, context: ContextTypes.DEFAULT_TYPE):
     log.exception("Unhandled error", exc_info=context.error)
+    try:
+        from .features.observability import record_error
+
+        record_error(context.error, where="unhandled")
+    except Exception:
+        pass
     if isinstance(update, Update) and update.effective_chat:
         try:
             await context.bot.send_message(update.effective_chat.id, "⚠️ خطای موقت؛ دوباره امتحان کن.")

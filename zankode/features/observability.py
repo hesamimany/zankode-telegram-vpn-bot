@@ -23,6 +23,37 @@ from ..utils import esc, jalali_date, now
 _HEARTBEAT_FILE = ".zankode_heartbeat.json"
 _HEARTBEAT_MAX_AGE = 2 * OPERATIONS_CHECK_SECONDS + 300
 
+# Errors the bot handled (never crashed on) since boot, keyed by call site.
+# C5.1 owner alerting and the /metrics endpoint read this instead of grepping
+# logs: silence in `docker logs` is not the same as "no errors happened".
+_ERROR_COUNTS: dict[str, int] = {}
+_ERROR_TOTAL = 0
+
+
+def record_error(exc: Optional[BaseException] = None, where: str = "") -> int:
+    """Count one handled error; returns the new total since boot."""
+    global _ERROR_TOTAL
+    key = str(where or "").strip()
+    if not key:
+        key = type(exc).__name__ if exc is not None else "error"
+    _ERROR_COUNTS[key] = _ERROR_COUNTS.get(key, 0) + 1
+    _ERROR_TOTAL += 1
+    return _ERROR_TOTAL
+
+
+def error_counts() -> dict[str, int]:
+    """Snapshot of handled-error counts (``{"total": n, "<where>": n2, …}``)."""
+    out: dict[str, int] = {"total": _ERROR_TOTAL}
+    out.update(dict(sorted(_ERROR_COUNTS.items(), key=lambda kv: (-kv[1], kv[0]))))
+    return out
+
+
+def reset_error_counts() -> None:
+    """Test hook: clear the counter (production never resets before restart)."""
+    global _ERROR_TOTAL
+    _ERROR_COUNTS.clear()
+    _ERROR_TOTAL = 0
+
 
 def heartbeat_path() -> Path:
     from .. import storage as _storage
