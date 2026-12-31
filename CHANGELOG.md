@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.11 — 2026-12-31
+
+### Added
+- **Customer profile & settings screen** (`u:settings`, migration v13 `users.reminders_enabled`): one page with the customer's own data (name, username, id, join date, wallet balance, order and active-service counts, language, reminder state), a 🔔 reminder switch that gates expiry reminders, the expiry grace notice, win-back messages and the trial follow-up, and a 📦 JSON export of the customer's own data (profile, orders, wallet transactions, trial claim — no panel identifiers). Entry point added to the account screen.
+### Changed
+- **Monolith sweep, slice 3**: sales reports (`sales_report`, `today_report_text`, `rolling_report_text`, `month_report_text`) moved to `features/report_store.py`, re-exported from `storage`.
+- **Wallet screen and transaction labels localized** (`wallet.*`, `tx.*` keys): `u:wallet` text/buttons and `ui.tx_label(tx_type, uid)` follow the customer's language.
+
 ## 2.2.10 — 2026-12-31
 
 ### Changed

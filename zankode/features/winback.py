@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
 from ..settings_schema import setting_csv_ints, setting_int
-from ..storage import COMPLETED, audit, db, setting_on
+from ..storage import COMPLETED, audit, db, setting_on, user_wants_reminders
 from ..utils import db_dt, esc, iran_now, parse_db_dt
 
 MAX_SENDS_PER_RUN = 50
@@ -126,6 +126,8 @@ async def process_winback(bot) -> int:
             continue
         uid = _target_uid(order)
         if not uid or uid in seen:
+            continue
+        if not user_wants_reminders(uid):
             continue
         try:
             if is_admin(uid):

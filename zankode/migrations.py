@@ -192,6 +192,11 @@ def _v11_loyalty_streaks(c) -> None:
     """)
 
 
+def _v13_user_reminders(c) -> None:
+    """Per-user switch for proactive reminders (expiry, win-back, trial nudge)."""
+    _ensure_column(c, "users", "reminders_enabled", "INTEGER NOT NULL DEFAULT 1")
+
+
 def _v12_provision_queue(c) -> None:
     """Retry outbox for paid orders whose 3X-UI provisioning failed."""
     c.executescript("""
@@ -218,6 +223,7 @@ MIGRATIONS: list[Migration] = [
     (10, "user_language", _v10_user_language),
     (11, "loyalty_streaks", _v11_loyalty_streaks),
     (12, "provision_queue", _v12_provision_queue),
+    (13, "user_reminders", _v13_user_reminders),
 ]
 
 BASELINE_VERSION = 1
