@@ -86,10 +86,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Language onboarding: the default is the shop language (fa). A customer who
     # has never chosen one is asked explicitly instead of guessing from the
-    # Telegram client locale; u:setlang:<code> stores the answer and opens home.
-    # The rest of /start still runs (welcome, referral confirmation, home) so a
-    # referral deep link never loses its registration message.
+    # Telegram client locale; u:setlang:<code> stores the answer and turns this
+    # same message into the home screen. The picker REPLACES the home screen
+    # (sending both made /start look like a flicker), while the promo and
+    # referral confirmations below still run.
+    needs_language = False
     if not user_language(u.id):
+        if was_known:
+            # Already-started account that never picked a language (all rows
+            # created before the picker shipped): default silently to the shop
+            # language instead of interrupting /start every time.
+            set_user_language(u.id, str(setting("ui_language") or "fa"))
+        else:
+            needs_language = True
+    if needs_language:
         try:
             await send_language_picker(update.effective_message, u, was_known=was_known)
         except Exception:
@@ -103,12 +113,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"👋 {esc(u.first_name)} عزیز، خوش آمدی.\n\n"
             f"{esc(setting('welcome_text'))}"
         )
-    msg = home_text(u.id, intro=intro)
-    await update.effective_message.reply_text(
-        premium_html(msg),
-        parse_mode="HTML",
-        reply_markup=main_kb(u.id),
-    )
+    if not needs_language:
+        msg = home_text(u.id, intro=intro)
+        await update.effective_message.reply_text(
+            premium_html(msg),
+            parse_mode="HTML",
+            reply_markup=main_kb(u.id),
+        )
 
     if promo:
         extra = ""

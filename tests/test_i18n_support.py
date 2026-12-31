@@ -91,5 +91,43 @@ class SupportScreenLanguageTests(unittest.TestCase):
         self.assertEqual(ui.ticket_status_text(t, self.uid), "open")
 
 
+class TicketThreadLanguageTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._old = storage.DB_PATH
+        storage.DB_PATH = Path(self._tmp.name) / "config_shop.db"
+        storage.init_db()
+        storage.set_setting("ui_language", "fa")
+        self.uid = 998
+        storage.upsert_user(SimpleNamespace(id=self.uid, username="t", full_name="T U"))
+
+    def tearDown(self):
+        storage.DB_PATH = self._old
+        self._tmp.cleanup()
+
+    def test_customer_transcript_and_keyboard_localized(self):
+        from zankode.features.ticket_store import add_ticket_message, get_ticket, ticket_messages
+
+        tid = create_ticket(self.uid, "technical")
+        add_ticket_message(tid, sender_id=self.uid, direction="in", body="hello support")
+        storage.set_user_language(self.uid, "en")
+        t = get_ticket(tid)
+        text = ui.ticket_transcript_text(t, ticket_messages(tid, 8), uid=self.uid)
+        self.assertIn("Ticket #", text)
+        self.assertIn("Technical issue", text)
+        self.assertIn("You", text)
+        self.assertIn("Send your next message", text)
+        kb = ui.ticket_thread_kb(t, self.uid)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Write a message" in lbl for lbl in labels), labels)
+        # Persian default unchanged when no uid is given
+        fa_text = ui.ticket_transcript_text(t, ticket_messages(tid, 8))
+        self.assertIn("تیکت #", fa_text)
+        self.assertIn("موضوع", fa_text)
+        # admin view stays Persian even with a uid
+        admin_text = ui.ticket_transcript_text(t, ticket_messages(tid, 8), for_admin=True, uid=self.uid)
+        self.assertIn("تیکت #", admin_text)
+
+
 if __name__ == "__main__":
     unittest.main()
