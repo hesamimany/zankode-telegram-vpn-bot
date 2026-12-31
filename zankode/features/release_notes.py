@@ -146,9 +146,8 @@ async def notify_release(context) -> str:
     Rules:
 
     * unchanged version → nothing (0 sends);
-    * first ever run (no stored value) → record the version silently, so a
-      fresh install does not announce an upgrade that never happened;
-    * stored value differs → send the digest through ``notify_admins``;
+    * stored value differs (or is empty, i.e. the first boot after this feature
+      or a brand-new install) → send the digest through ``notify_admins``;
     * the stored value only advances when at least one admin received it, so a
       Telegram outage retries on the next boot instead of swallowing the note.
 
@@ -165,9 +164,6 @@ async def notify_release(context) -> str:
         version = current_version()
         stored = str(setting(SETTING_KEY, "") or "").strip()
         if not version or stored == version:
-            return ""
-        if not stored:
-            set_setting(SETTING_KEY, version)
             return ""
         body, meta = build_digest(version)
         sent = await notify_admins(context, CAP_PANEL, body, kind="")

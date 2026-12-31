@@ -150,10 +150,11 @@ class _ReleaseNotifyTests(unittest.TestCase):
             result = asyncio.run(rn.notify_release(object()))
         return result, calls
 
-    def test_first_run_records_version_without_sending(self):
+    def test_first_run_sends_digest_and_records_version(self):
         result, calls = self._run(version="2.3.0")
-        self.assertEqual(result, "")
-        self.assertEqual(calls, [])
+        self.assertEqual(result, "2.3.0")
+        self.assertEqual(len(calls), 1)
+        self.assertIn("2.3.0", calls[0][1])
         self.assertEqual(self.storage.setting(rn.SETTING_KEY, ""), "2.3.0")
 
     def test_new_version_sends_digest_and_advances_setting(self):

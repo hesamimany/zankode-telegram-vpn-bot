@@ -3,7 +3,7 @@
 ## 2.2.2 — 2026-12-31
 
 ### Added
-- **Release digest for the owner and admins after an update** (`zankode/features/release_notes.py`): on boot, when `zankode.__version__` differs from `settings.last_notified_version`, the owner and every admin holding `panel.view` receive the `CHANGELOG.md` bullets for that version (max 10, markdown stripped). A fresh install records the version silently, an unchanged version sends nothing, and if Telegram is unreachable the stored value is left alone so the next boot retries. `CHANGELOG.md` is now copied into the Docker image.
+- **Release digest for the owner and admins after an update** (`zankode/features/release_notes.py`): on boot, when `zankode.__version__` differs from `settings.last_notified_version` (or the value is still empty), the owner and every admin holding `panel.view` receive the `CHANGELOG.md` bullets for that version (max 10, markdown stripped). An unchanged version sends nothing, and if Telegram is unreachable the stored value is left alone so the next boot retries. `CHANGELOG.md` is now copied into the Docker image.
 
 ### Quality
 - `pyright` gate for `zankode/features` and `zankode/i18n.py` (new CI job) plus the 19 real type findings it surfaced fixed.
