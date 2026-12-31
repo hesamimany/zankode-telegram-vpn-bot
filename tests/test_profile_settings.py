@@ -177,6 +177,13 @@ class ExportTests(_Base):
         cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn("u:settings", cbs)
 
+    def test_main_menu_has_settings_entry(self):
+        for admin_flag in (False, True):
+            with patch("zankode.ui.is_admin", return_value=admin_flag):
+                kb = ui.main_kb(self.uid)
+            cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+            self.assertIn("u:settings", cbs, f"admin={admin_flag}")
+
 
 if __name__ == "__main__":
     unittest.main()

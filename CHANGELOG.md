@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.12 — 2026-12-31
+
+### Added
+- **Language picker on first start**: a customer (or admin) with no chosen language gets a فارسی/English prompt before the home screen; `u:setlang:<code>` stores it and opens the menu. Default stays the shop language (`ui_language`, fa). The Telegram-locale auto-detection added in 2.2.2 is removed — nothing is guessed from the client anymore.
+- **⚙️ پروفایل و تنظیمات in the main menu** for everyone (users and admins); the account screen keeps its button too. `/lang` re-opens the language picker.
+### Changed
+- **Services screen localized** (`services.*` keys): title, empty state, summary line, per-service tail ("تا date" / "delivered") and gift entries follow the customer's language; Persian text otherwise unchanged.
+
 ## 2.2.11 — 2026-12-31
 
 ### Added

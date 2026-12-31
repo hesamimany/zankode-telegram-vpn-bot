@@ -21,6 +21,7 @@ from .payments.crypto import crypto_db_url
 from .forcejoin import on_chat_member_update
 from .handlers.commands import (
     start, cmd_account, cmd_emoji, cmd_ref, cmd_id, cmd_admin, cmd_cancel, cmd_backup,
+    cmd_lang,
 )
 from .handlers.router import callbacks
 from .handlers.messages import receipt_photo, messages
@@ -273,6 +274,7 @@ def main():
     )
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("lang", cmd_lang))
     app.add_handler(CommandHandler("account", cmd_account))
     app.add_handler(CommandHandler("emoji", cmd_emoji))
     app.add_handler(CommandHandler("ref", cmd_ref))
