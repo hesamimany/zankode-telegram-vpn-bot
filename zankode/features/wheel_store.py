@@ -6,7 +6,7 @@ from __future__ import annotations
 from ..config import *
 from ..utils import *
 from .. import wheel as wheelmod
-from ..storage import db, now, setting, setting_on, set_setting, to_int, change_wallet
+from ..storage import db, now, set_setting, setting, setting_on, to_int
 from .coupon_store import *
 
 # ============================ Wheel of fortune ============================

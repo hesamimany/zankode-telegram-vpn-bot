@@ -10,7 +10,8 @@ import json
 
 from ..config import *  # noqa: F401,F403
 from ..utils import *  # noqa: F401,F403
-from ..storage import db, now
+from ..db import DATABASE_ERRORS
+from ..storage import _insert_returning_id, db, now
 
 def broadcast_recipient_ids() -> list[int]:
     """Every active (not flagged blocked) chat that can receive a broadcast.
@@ -20,8 +21,13 @@ def broadcast_recipient_ids() -> list[int]:
     """
     admin_ids: set[int] = set()
     try:
-        if ADMIN_USER_ID:
-            admin_ids.add(int(ADMIN_USER_ID))
+        # Read through storage so tests patching storage.ADMIN_USER_ID keep working
+        # (this module holds its own copy of the config constant otherwise).
+        from .. import storage as _storage
+
+        admin_id = int(getattr(_storage, "ADMIN_USER_ID", 0) or 0)
+        if admin_id:
+            admin_ids.add(admin_id)
     except (TypeError, ValueError):
         pass
     with db() as c:

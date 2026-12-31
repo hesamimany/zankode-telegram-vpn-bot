@@ -104,7 +104,8 @@ def reserve_gift_redeem(uid: int, code: str):
             (g["id"],),
         ).fetchone()
     except Exception:
-        c.rollback(); raise
+        c.rollback()
+        raise
     finally:
         c.close()
 

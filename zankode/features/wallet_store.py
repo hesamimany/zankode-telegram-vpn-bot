@@ -7,8 +7,7 @@ Extracted from :mod:`zankode.storage`, which re-exports every name here so
 
 from __future__ import annotations
 
-import sqlite3
-from typing import Optional
+from typing import Any, Optional
 
 from ..config import *  # noqa: F401,F403
 from ..utils import *  # noqa: F401,F403
@@ -102,7 +101,7 @@ def pending_wallet_topups(page: int = 0, per_page: int = 10):
             "ORDER BY wt.id LIMIT ? OFFSET ?", (per_page + 1, off)
         ).fetchall()
 
-def approve_wallet_topup(tid: int, actor: int) -> tuple[bool, Optional[sqlite3.Row], int]:
+def approve_wallet_topup(tid: int, actor: int) -> tuple[bool, Optional[Any], int]:
     c = db()
     try:
         c.execute("BEGIN IMMEDIATE")
