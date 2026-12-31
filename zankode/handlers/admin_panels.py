@@ -227,6 +227,9 @@ async def render_lifecycle_settings(q):
         f"🔁 تمدید خودکار: {'روشن ✅' if auto_on else 'خاموش ⛔'}"
         f" • پنجره: <b>{setting_int('auto_renew_hours', 24)}</b> ساعت\n"
         f"♻️ مهلت بعد از انقضا: <b>{setting_int('expiry_grace_hours', 0)}</b> ساعت\n"
+        f"💤 پیام بازگشت مشتری: {'روشن ✅' if setting_on('winback_enabled') else 'خاموش ⛔'}"
+        f" • روزها: <b>{setting('winback_stages', '3,10')}</b>"
+        f" • کد: <b>{setting_int('winback_coupon_percent', 10)}٪</b>\n"
         f"⚠️ هشدار مصرف: <b>{setting_int('usage_alert_percent', 80)}٪</b>\n"
         f"➕ قیمت هر گیگ اضافه: <b>{money(setting_int('quota_addon_price_per_gb', 20000))}</b>\n"
         f"📦 گزینه‌های حجم اضافه: <b>{','.join(str(x) for x in setting_csv_ints('quota_addon_options', '1,2,5'))}</b> گیگ",
@@ -244,6 +247,17 @@ async def render_lifecycle_settings(q):
                 InlineKeyboardButton("📦 گزینه‌ها", callback_data="a:lifeprompt:quota_options"),
             ],
             [InlineKeyboardButton("♻️ مهلت بعد از انقضا", callback_data="a:lifeprompt:grace")],
+            [
+                InlineKeyboardButton(
+                    "💤 پیام بازگشت مشتری: " + ("روشن ✅" if setting_on("winback_enabled") else "خاموش ⛔"),
+                    callback_data="a:lifetoggle:winback_enabled",
+                ),
+            ],
+            [
+                InlineKeyboardButton("💤 روزهای بازگشت", callback_data="a:lifeprompt:wb_stages"),
+                InlineKeyboardButton("🎟 درصد کد", callback_data="a:lifeprompt:wb_percent"),
+            ],
+            [InlineKeyboardButton("⏳ اعتبار کد بازگشت", callback_data="a:lifeprompt:wb_days")],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )

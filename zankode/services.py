@@ -515,6 +515,11 @@ async def operations_watch_loop(app: Application):
                 await process_usage_alerts(app.bot)
             except Exception:
                 log.warning("usage alert pass failed", exc_info=True)
+            try:
+                from .features.winback import process_winback
+                await process_winback(app.bot)
+            except Exception:
+                log.warning("win-back pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)

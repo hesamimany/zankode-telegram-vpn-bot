@@ -109,6 +109,11 @@ DEFAULTS = {
     # Hours before a priced Toman rate counts as stale (0 disables the guard).
     "crypto_rate_max_age_hours": "24",
     "crypto_rate_alerted": "",
+    # Win-back messages (features/winback.py). Off by default: it messages users.
+    "winback_enabled": "0",
+    "winback_stages": "3,10",
+    "winback_coupon_percent": "10",
+    "winback_coupon_days": "7",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).

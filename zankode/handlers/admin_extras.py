@@ -123,7 +123,7 @@ async def handle_extra_callback(q, context, data: str, aid: int) -> bool:
 
     if data.startswith("a:lifetoggle:"):
         key = data.rsplit(":", 1)[1]
-        if key in {"auto_renew_enabled", "backup_encrypt"}:
+        if key in {"auto_renew_enabled", "backup_encrypt", "winback_enabled"}:
             new_state = "0" if setting_on(key) else "1"
             set_setting(key, new_state)
             audit(aid, "lifecycle_toggle", f"{key}:{new_state}")
@@ -156,6 +156,9 @@ async def handle_extra_callback(q, context, data: str, aid: int) -> bool:
             "portal_base": ("portal_base_url", "🔗 آدرس پایه پورتال (مثل <code>https://cfg.example.com</code>). خالی = خودکار."),
             "portal_ttl": ("portal_token_ttl_hours", "⏳ لینک مرورگر چند ساعت معتبر باشد؟"),
             "grace": ("expiry_grace_hours", "♻️ بعد از انقضا چند ساعت سرویس متصل بماند؟ (۰ = خاموش، تا ۷۲۰)"),
+            "wb_stages": ("winback_stages", "💤 روزهای پیام بازگشت مشتری (روز بعد از انقضا) با کاما، مثل <code>3,10</code>."),
+            "wb_percent": ("winback_coupon_percent", "🎟 درصد تخفیف کد بازگشت مشتری؟ (۱ تا ۹۰)"),
+            "wb_days": ("winback_coupon_days", "⏳ کد تخفیف بازگشت چند روز معتبر باشد؟ (۱ تا ۶۰)"),
         }
         entry = mapping.get(key)
         if not entry:

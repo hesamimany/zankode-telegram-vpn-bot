@@ -112,6 +112,11 @@ SCHEMA: dict[str, SettingSpec] = {
     "crypto_rate_updated_at": _s("", 40),
     "crypto_rate_max_age_hours": _i("24", 0, 8760),
     "crypto_rate_alerted": _s("", 40),
+    # win-back
+    "winback_enabled": _b("0"),
+    "winback_stages": _s("3,10", 60),
+    "winback_coupon_percent": _i("10", 1, 90),
+    "winback_coupon_days": _i("7", 1, 60),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
