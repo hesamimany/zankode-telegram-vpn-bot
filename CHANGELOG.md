@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.13 — 2026-12-31
+
+### Changed
+- **Orders list localized** (`orders.*`, `status.*` keys + `ui.status_label(status, uid)`): the "my orders" header, empty state, per-order rows ("#id • plan • status") and every order status label follow the customer's language.
+- **Monolith sweep, slice 4**: admin work-card alerts (`record_admin_alert`, `unresolved_admin_alerts`, `mark_admin_alerts_resolved`, `admin_alert_resolution`) moved to `features/admin_alerts_store.py`, re-exported from `storage`.
+
 ## 2.2.12 — 2026-12-31
 
 ### Added

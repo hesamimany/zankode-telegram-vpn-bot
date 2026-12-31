@@ -1381,18 +1381,26 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:orders":
+        from ..i18n import t_user
+
         os_ = user_orders(uid)
         if not os_:
-            await edit(q, "📦 هنوز سفارشی نداری.", home_kb())
+            await edit(q, t_user(uid, "orders.empty"), home_kb())
             return
         rows = [[user_button(
-            f"🧾 #{o['id']} • {o['plan_title']} • {STATUS.get(o['status'], o['status'])}",
+            t_user(
+                uid,
+                "orders.item",
+                id=o['id'],
+                plan=o['plan_title'],
+                status=status_label(o['status'], int(uid)),
+            ),
             callback_data=f"u:order:{o['id']}",
             style="primary",
             icon_custom_emoji_id=CUSTOM_EMOJI_ORDERS_ID,
         )] for o in os_]
-        rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)])
-        await edit(q, "📦 <b>سفارش‌های من</b>", InlineKeyboardMarkup(rows))
+        rows.append([user_button(t_user(uid, "btn.home"), callback_data="u:home", style="danger", icon_custom_emoji_id=CUSTOM_EMOJI_HOME_ID)])
+        await edit(q, t_user(uid, "orders.title"), InlineKeyboardMarkup(rows))
         return
 
     if data.startswith("u:xui:"):

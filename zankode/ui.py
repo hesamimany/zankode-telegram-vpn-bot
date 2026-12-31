@@ -1138,6 +1138,18 @@ def ticket_priority_text(t) -> str:
     icon = TICKET_PRIORITY_ICONS.get(key, "")
     return f"{icon} {TICKET_PRIORITY_LABELS.get(key, key)}".strip()
 
+def status_label(status: str, uid: int = 0) -> str:
+    """Order status text in the customer's language (falls back to STATUS)."""
+    key = str(status or "")
+    if uid:
+        from .i18n import CATALOG, t_user
+
+        name = f"status.{key}"
+        if any(name in CATALOG[code] for code in CATALOG):
+            return t_user(uid, name)
+    return STATUS.get(key, key)
+
+
 def ticket_status_text(t) -> str:
     return TICKET_STATUS_LABELS.get(str(t["status"] or "open"), "باز")
 
