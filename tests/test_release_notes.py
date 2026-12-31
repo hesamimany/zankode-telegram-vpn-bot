@@ -132,28 +132,30 @@ class _ReleaseNotifyTests(unittest.TestCase):
         self.storage.DB_PATH = self._old_path
         self._tmp.cleanup()
 
-    def _run(self, version="2.3.0", changelog=SAMPLE, sent=1, raises=False):
+    def _run(self, version="2.3.0", changelog=SAMPLE, admins=(900,), raises=False):
         import asyncio
-        from unittest.mock import AsyncMock, patch
+        from types import SimpleNamespace
+        from unittest.mock import patch
 
         calls = []
 
-        async def fake_notify(context, capability, text, **kwargs):
-            calls.append((capability, text, kwargs))
-            if raises:
-                raise RuntimeError("telegram down")
-            return sent
+        class _Bot:
+            async def send_message(self, uid, text, **kwargs):
+                if raises:
+                    raise RuntimeError("telegram down")
+                calls.append((uid, text, kwargs))
 
         with patch.object(rn, "current_version", return_value=version), \
              patch.object(rn, "notes_for", return_value=rn.notes_for(version, changelog)), \
-             patch("zankode.notify.notify_admins", new=AsyncMock(side_effect=fake_notify)):
-            result = asyncio.run(rn.notify_release(object()))
+             patch("zankode.roles.admin_ids_with", return_value=list(admins)):
+            result = asyncio.run(rn.notify_release(SimpleNamespace(bot=_Bot())))
         return result, calls
 
     def test_first_run_sends_digest_and_records_version(self):
         result, calls = self._run(version="2.3.0")
         self.assertEqual(result, "2.3.0")
         self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], 900)
         self.assertIn("2.3.0", calls[0][1])
         self.assertEqual(self.storage.setting(rn.SETTING_KEY, ""), "2.3.0")
 
@@ -174,10 +176,44 @@ class _ReleaseNotifyTests(unittest.TestCase):
 
     def test_unreachable_admins_keep_old_value_for_retry(self):
         self.storage.set_setting(rn.SETTING_KEY, "2.2.1")
-        result, calls = self._run(version="2.3.0", sent=0)
+        result, calls = self._run(version="2.3.0", admins=())
         self.assertEqual(result, "")
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls, [])
         self.assertEqual(self.storage.setting(rn.SETTING_KEY, ""), "2.2.1")
+
+    def test_persian_bullets_used_for_a_fa_recipient(self):
+        self.storage.set_setting(rn.SETTING_KEY, "2.2.1")
+        result, calls = self._run(version="2.2.2")
+        self.assertEqual(result, "2.2.2")
+        body = calls[0][1]
+        self.assertIn("نسخه جدید نصب شد", body)
+        self.assertIn("مدیران", body)
+
+    def test_english_recipient_gets_english_digest(self):
+        from types import SimpleNamespace
+
+        self.storage.upsert_user(SimpleNamespace(id=905, username="en", full_name="EN"))
+        self.storage.set_user_language(905, "en")
+        self.storage.set_setting(rn.SETTING_KEY, "2.2.1")
+        result, calls = self._run(version="2.2.2", admins=(905,))
+        self.assertEqual(result, "2.2.2")
+        body = calls[0][1]
+        self.assertIn("New version installed", body)
+        self.assertNotIn("نسخه جدید نصب شد", body)
+
+    def test_each_admin_gets_their_own_language(self):
+        from types import SimpleNamespace
+
+        self.storage.upsert_user(SimpleNamespace(id=905, username="en", full_name="EN"))
+        self.storage.set_user_language(905, "en")
+        self.storage.upsert_user(SimpleNamespace(id=906, username="fa", full_name="FA"))
+        self.storage.set_setting("ui_language", "fa")
+        self.storage.set_setting(rn.SETTING_KEY, "2.2.1")
+        result, calls = self._run(version="2.2.2", admins=(905, 906))
+        self.assertEqual(result, "2.2.2")
+        bodies = {uid: text for uid, text, _ in calls}
+        self.assertIn("New version installed", bodies[905])
+        self.assertIn("نسخه جدید نصب شد", bodies[906])
 
     def test_send_exception_is_swallowed(self):
         self.storage.set_setting(rn.SETTING_KEY, "2.2.1")

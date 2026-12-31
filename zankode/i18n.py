@@ -56,6 +56,9 @@ CATALOG: dict[str, dict[str, str]] = {
         "lang.saved": "زبان به {name} تغییر کرد.",
         "lang.fa": "فارسی",
         "lang.en": "English",
+        "release.heading": "🚀 <b>نسخه جدید نصب شد: {version}</b>",
+        "release.empty": "فهرست تغییرات برای این نسخه در دسترس نیست.",
+        "release.more": "… و {count} مورد دیگر",
     },
     "en": {
         "common.back": "Back",
@@ -87,6 +90,9 @@ CATALOG: dict[str, dict[str, str]] = {
         "lang.saved": "Language switched to {name}.",
         "lang.fa": "فارسی",
         "lang.en": "English",
+        "release.heading": "🚀 <b>New version installed: {version}</b>",
+        "release.empty": "No changelog entry is available for this version.",
+        "release.more": "… and {count} more",
     },
 }
 
