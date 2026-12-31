@@ -49,8 +49,10 @@ async def backup_db(context, actor: Optional[int] = None):
         await context.bot.send_message(ADMIN_USER_ID, "❌ بکاپ ناموفق بود.")
     finally:
         if tmp_path:
-            try: os.remove(tmp_path)
-            except OSError: pass
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def _dump_postgres_backup() -> tuple[str, str]:

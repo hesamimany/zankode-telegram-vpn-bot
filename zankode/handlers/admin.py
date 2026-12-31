@@ -553,6 +553,51 @@ async def admin_callback(q, context, data: str):
         )
         return
 
+    if data == "a:sfind":
+        set_action(aid, "settings_search")
+        await edit(
+            q,
+            "🔍 <b>جستجوی تنظیمات</b>\n\nبخشی از نام کلید یا مقدار فعلی را بفرست.\n"
+            "مثال: <code>test_xui</code> یا <code>100M</code>.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")]]),
+        )
+        return
+
+    if data == "a:sexport":
+        from ..features import settings_admin as sa
+        payload = sa.export_json()
+        try:
+            await context.bot.send_document(
+                aid,
+                document=payload.encode("utf-8"),
+                filename="zankode-settings.json",
+                caption="📤 خروجی تنظیمات (کلیدهای حساس حذف شده‌اند)",
+            )
+        except Exception:
+            await edit(
+                q,
+                f"📤 <b>خروجی تنظیمات</b>\n\n<pre>{esc(payload[:3500])}</pre>",
+                InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")]]),
+            )
+            return
+        await edit(
+            q,
+            "📤 <b>خروجی تنظیمات ارسال شد.</b>\n\nکلیدهای حساس (توکن، رمز، DSN) در خروجی نیستند.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")]]),
+        )
+        return
+
+    if data == "a:simport":
+        set_action(aid, "settings_import")
+        await edit(
+            q,
+            "📥 <b>ورود تنظیمات</b>\n\nJSON خروجی‌گرفته‌شده را بفرست.\n"
+            "هر مقدار با طرح نوع‌دار اعتبارسنجی می‌شود؛ مقدار نامعتبر رد می‌شود و بقیه اعمال می‌شوند.\n"
+            "کلیدهای حساس (توکن/رمز/DSN) پذیرفته نمی‌شوند.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")]]),
+        )
+        return
+
     if data == "a:configsearch":
         set_action(aid, "config_search")
         await edit(

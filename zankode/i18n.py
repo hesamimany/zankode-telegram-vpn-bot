@@ -50,6 +50,12 @@ CATALOG: dict[str, dict[str, str]] = {
         "portal.expires": "این لینک تا {date} معتبر است.",
         "analytics.title": "تحلیل مشتریان",
         "support.title": "کیفیت پشتیبانی",
+        "lang.title": "زبان / Language",
+        "lang.current": "زبان فعلی: {name}",
+        "lang.choose": "زبان موردنظرت را انتخاب کن:",
+        "lang.saved": "زبان به {name} تغییر کرد.",
+        "lang.fa": "فارسی",
+        "lang.en": "English",
     },
     "en": {
         "common.back": "Back",
@@ -75,6 +81,12 @@ CATALOG: dict[str, dict[str, str]] = {
         "portal.expires": "This link is valid until {date}.",
         "analytics.title": "Customer analytics",
         "support.title": "Support quality",
+        "lang.title": "Language / زبان",
+        "lang.current": "Current language: {name}",
+        "lang.choose": "Pick the language you want:",
+        "lang.saved": "Language switched to {name}.",
+        "lang.fa": "فارسی",
+        "lang.en": "English",
     },
 }
 
@@ -102,6 +114,34 @@ def t(key: str, *, lang: Optional[str] = None, **kwargs: Any) -> str:
         return template.format(**kwargs) if kwargs else template
     except (KeyError, IndexError, ValueError):
         return template
+
+
+def detect_language(language_code: Any) -> str:
+    """Map a Telegram ``language_code`` ("en-US", "fa") onto a catalog code.
+
+    Returns ``""`` when the client asks for a language we have no catalog for,
+    so the caller can keep the shop default instead of forcing English.
+    """
+    raw = str(language_code or "").strip().lower()
+    base = raw.replace("_", "-").split("-")[0]
+    return base if base in CATALOG else ""
+
+
+def language_for(uid: Optional[int]) -> str:
+    """The user's own language, else the shop-wide ``ui_language`` setting."""
+    try:
+        from .storage import user_language as _stored
+        stored = str(_stored(int(uid)) or "").strip().lower() if uid else ""
+    except Exception:
+        stored = ""
+    if stored in CATALOG:
+        return stored
+    return current_language()
+
+
+def t_user(uid: Optional[int], key: str, **kwargs: Any) -> str:
+    """``t()`` for one user: their own choice first, then the shop default."""
+    return t(key, lang=language_for(uid), **kwargs)
 
 
 # ---- formatting helpers ---------------------------------------------------

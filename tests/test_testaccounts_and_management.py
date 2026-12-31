@@ -113,9 +113,10 @@ class IssueTestTests(unittest.TestCase):
         provisioned.sub_id = "abc123"
         xui.create_client = AsyncMock(return_value=provisioned)
         xui.delivery_credential = AsyncMock(return_value="vless://x")
-        s = lambda k, d="": {"test_mode": "xui", "test_xui_inbound_ids": "2,3",
-                             "test_xui_traffic_gb": "1", "test_xui_days": "2",
-                             "test_xui_ip_limit": "1"}.get(k, d)
+        def s(k, d=""):
+            return {"test_mode": "xui", "test_xui_inbound_ids": "2,3",
+                    "test_xui_traffic_gb": "1", "test_xui_days": "2",
+                    "test_xui_ip_limit": "1"}.get(k, d)
         with patch.object(ta, "get_test_claim", return_value=None), \
              patch.object(ta, "test_ready", return_value=(True, "")), \
              patch.object(ta, "setting", side_effect=s), \
@@ -381,9 +382,10 @@ class CategoryBindingTests(unittest.IsolatedAsyncioTestCase):
         xui.create_client = AsyncMock(return_value=provisioned)
         xui.delivery_credential = AsyncMock(return_value="vless://x")
         xui.reset_traffic = AsyncMock(return_value={"success": True})
-        s = lambda k, d="": {"test_mode": "xui", "test_xui_inbound_ids": "2",
-                             "test_xui_traffic_gb": "1", "test_xui_days": "1",
-                             "test_xui_ip_limit": "1"}.get(k, d)
+        def s(k, d=""):
+            return {"test_mode": "xui", "test_xui_inbound_ids": "2",
+                    "test_xui_traffic_gb": "1", "test_xui_days": "1",
+                    "test_xui_ip_limit": "1"}.get(k, d)
         with patch.object(ta, "get_test_claim", return_value=None), \
              patch.object(ta, "test_ready", return_value=(True, "")), \
              patch.object(ta, "setting", side_effect=s), \

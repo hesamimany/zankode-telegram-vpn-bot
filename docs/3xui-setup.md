@@ -2,6 +2,10 @@
 
 This guide configures the optional direct 3X-UI delivery mode in Zankode VPN v2.2.1.
 
+> Delivery rules that must not regress (subscription URL first, one canonical
+> comment format, no panel wording to customers): see
+> [ADR 0003](adr/0003-no-panel-wording-to-customers.md).
+
 ## Recommended panel generation
 
 Zankode's modern adapter targets the current 3X-UI **Clients API**. Keep the panel on a current stable release and create a dedicated API token for the bot. Do not place the token in Git, README screenshots, logs, or support messages.

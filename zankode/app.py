@@ -28,6 +28,12 @@ from .handlers.admin_views import schedule_unfinished_broadcasts
 
 async def errors(update: object, context: ContextTypes.DEFAULT_TYPE):
     log.exception("Unhandled error", exc_info=context.error)
+    try:
+        from .features.observability import record_error
+
+        record_error(context.error, where="unhandled")
+    except Exception:
+        pass
     if isinstance(update, Update) and update.effective_chat:
         try:
             await context.bot.send_message(update.effective_chat.id, "⚠️ خطای موقت؛ دوباره امتحان کن.")
@@ -130,6 +136,16 @@ async def post_init(app: Application):
     # Maintenance must start even if an optional Telegram startup call fails.
     if "operations_task" not in app.bot_data:
         app.bot_data["operations_task"] = asyncio.create_task(operations_watch_loop(app), name="operations-watch")
+    # Announce what changed since the last released version (owner + admins).
+    # Runs after maintenance starts and swallows its own errors: a broken
+    # CHANGELOG or an unreachable Telegram must never delay boot.
+    try:
+        from .features.release_notes import notify_release
+        notified = await notify_release(app)
+        if notified:
+            log.info("announced release notes for %s", notified)
+    except Exception:
+        log.exception("release notification failed")
     try:
         resumed = schedule_unfinished_broadcasts(app)
         if resumed:

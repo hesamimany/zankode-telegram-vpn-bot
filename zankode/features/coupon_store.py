@@ -56,7 +56,7 @@ WALLET_CODE_MIN = 1_000
 WALLET_CODE_MAX = 5_000_000
 
 
-def _coupon_field(row, key: str, default=0):
+def _coupon_field(row, key: str, default: Any = 0):
     """Read a later-added coupon column without breaking older row shapes."""
     try:
         value = row[key]
@@ -290,9 +290,11 @@ def bulk_create_coupons(
     rule_error = _coupon_rule_error(kind, value, max_uses)
     if rule_error:
         return False, rule_error
-    scope_type, scope_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
+    norm_type, norm_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
     if scope_error:
         return False, scope_error
+    scope_type = str(norm_type or COUPON_SCOPE_ALL)
+    scope_id = int(norm_id or 0)
     if kind == KIND_WALLET and scope_type != COUPON_SCOPE_ALL:
         return False, "کد هدیه نقدی محدوده محصول ندارد؛ محدوده را عمومی بگذار."
 
@@ -362,9 +364,11 @@ def create_coupon(
     rule_error = _coupon_rule_error(kind, value, max_uses)
     if rule_error:
         return False, rule_error
-    scope_type, scope_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
+    norm_type, norm_id, scope_error = normalize_coupon_scope(scope_type, scope_id)
     if scope_error:
         return False, scope_error
+    scope_type = str(norm_type or COUPON_SCOPE_ALL)
+    scope_id = int(norm_id or 0)
     if kind == KIND_WALLET and scope_type != COUPON_SCOPE_ALL:
         return False, "کد هدیه نقدی محدوده محصول ندارد؛ محدوده را عمومی بگذار."
 

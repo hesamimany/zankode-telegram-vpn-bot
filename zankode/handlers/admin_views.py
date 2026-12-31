@@ -1974,6 +1974,11 @@ async def render_settings(q):
             [InlineKeyboardButton("🌐 پورتال کانفیگ", callback_data="a:portalset")],
             [InlineKeyboardButton("🎨 ظاهر منوی کاربر", callback_data="a:usericons")],
             [InlineKeyboardButton("🧪 موجودی کانفیگ تست", callback_data="a:teststock")],
+            [
+                InlineKeyboardButton("🔍 جستجوی تنظیمات", callback_data="a:sfind"),
+                InlineKeyboardButton("📤 خروجی", callback_data="a:sexport"),
+            ],
+            [InlineKeyboardButton("📥 ورود تنظیمات (JSON)", callback_data="a:simport")],
             [InlineKeyboardButton("🔙 پنل", callback_data="a:panel")],
         ])
     )

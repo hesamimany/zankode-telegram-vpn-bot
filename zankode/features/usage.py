@@ -60,7 +60,6 @@ def reset_usage_alerts(order_id: int) -> None:
 async def process_usage_alerts(bot) -> int:
     """Notify owners once at the configured threshold and once at 100%."""
     threshold = max(1, min(99, setting_int("usage_alert_percent", 80)))
-    stages = [str(threshold), "100"]
     with db() as c:
         rows = c.execute(
             "SELECT xs.*,o.plan_title,o.service_owner_user_id,o.user_id AS order_user_id "

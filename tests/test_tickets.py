@@ -316,7 +316,7 @@ class TicketFlowTests(_TicketTestBase):
     async def test_support_without_ticket_offers_categories(self):
         edit = await self._user_callback("u:support")
         self.assertIsNone(storage.open_ticket_for_user(USER_ID))
-        text, markup = edit.await_args.args[1], edit.await_args.args[2]
+        markup = edit.await_args.args[2]
         callbacks = [b.callback_data for row in markup.inline_keyboard for b in row]
         self.assertIn("u:tnew:billing", callbacks)
 

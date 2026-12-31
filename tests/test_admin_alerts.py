@@ -110,7 +110,7 @@ class AdminAlertTest(unittest.IsolatedAsyncioTestCase):
         return rows
 
     async def test_resolution_retires_every_copy_and_tells_the_others(self):
-        rows = await self._seed_card()
+        await self._seed_card()
 
         resolved = await notify.resolve_admin_alerts(
             self.bot, "receipt", 42, actor=self.ADMINS[0],

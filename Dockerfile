@@ -10,6 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
+COPY CHANGELOG.md .
 COPY zankode ./zankode
 
 # Non-root runtime user. /data holds the SQLite database and must be writable,

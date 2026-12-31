@@ -231,7 +231,7 @@ async def maybe_run_scheduled_backup(bot, *, force: bool = False) -> Optional[di
     return info
 
 
-def latest_backup_run() -> Optional[object]:
+def latest_backup_run() -> Optional[Any]:
     try:
         with db() as c:
             return c.execute(

@@ -600,8 +600,6 @@ class BackupAndObservabilityTests(_DBBase):
         dst = Path(self.tmp.name) / "restored.db"
         backup.restore_backup_file(path, dst, expected_sha=runs["sha256"])
         self.assertTrue(dst.exists())
-        with storage.db() as oldc:
-            pass
         restored_size = dst.stat().st_size
         self.assertGreater(restored_size, 0)
 

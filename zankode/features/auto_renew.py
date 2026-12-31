@@ -130,8 +130,9 @@ async def process_auto_renewals(bot_or_context) -> int:
             owner_uid, plan, root_id,
             tx_type="auto_renew", note=f"تمدید خودکار سرویس #{root_id}",
         )
-        if not paid:
+        if not paid or oid is None:
             continue
+        oid = int(oid)
         renewed += 1
         # Inventory/manual renewals deliver a new credential as a new root;
         # move the auto-renew flag to it so the old root is not renewed twice.

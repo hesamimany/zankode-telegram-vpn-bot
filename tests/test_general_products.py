@@ -243,7 +243,7 @@ class GeneralProductsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ابزار", text)
         kb = edit.await_args.args[2]
         labels = [b.text for row in kb.inline_keyboard for b in row]
-        self.assertTrue(any("لایسنس ابزار" in l for l in labels), labels)
+        self.assertTrue(any("لایسنس ابزار" in lbl for lbl in labels), labels)
         callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn(f"u:product:{pid}", callbacks)
 

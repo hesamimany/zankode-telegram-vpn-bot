@@ -207,6 +207,9 @@ def account_kb() -> InlineKeyboardMarkup:
             user_menu_button("orders", "تاریخچه سفارش‌ها", callback_data="u:orders", style="primary"),
         ],
         [
+            user_button("🌐 زبان / Language", callback_data="u:lang", style="primary"),
+        ],
+        [
             user_button(
                 "👑 باشگاه VIP",
                 callback_data="u:vip",

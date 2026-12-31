@@ -114,9 +114,15 @@ class PostgresBackendTests(unittest.TestCase):
         with storage.db() as c:
             cols = c.table_columns("users")
         self.assertIn("user_id", cols)
+        self.assertIn("language", cols)
         with storage.db() as c:
             cols = c.table_columns("orders")
         self.assertIn("plan_title", cols)
+
+    def test_user_language_roundtrip_on_postgres(self):
+        storage.upsert_user(_user(8011, "pg_lang", "PG Lang"))
+        storage.set_user_language(8011, "en")
+        self.assertEqual(storage.user_language(8011), "en")
 
     def test_identity_columns_are_usable(self):
         """AUTOINCREMENT -> identity: inserting and reading id back must work."""
