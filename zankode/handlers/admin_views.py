@@ -1573,8 +1573,10 @@ async def render_user(q, uid: int):
         for so in service_orders:
             xs = xui_service_for_order(int(so["id"]))
             state = service_state(so)
+            svc_alias = service_alias(int(so["id"]))
+            svc_title = esc(svc_alias) if svc_alias else esc(so["plan_title"])
             service_lines.append(
-                f"• #{so['id']} | {esc(so['plan_title'])} | {esc(state)}\n"
+                f"• #{so['id']} | {svc_title} | {esc(state)}\n"
                 f"   {service_compact_usage(so, xs)}"
             )
         services_text = "\n".join(service_lines)

@@ -133,6 +133,14 @@ async def user_callback(q, context, data: str):
         _stale = get_action(uid)
         if _stale and is_admin_action(_stale["action"]):
             clear_action(uid)
+        elif (
+            _stale
+            and _stale["action"] == "service_alias"
+            and not data.startswith("u:svcname")
+        ):
+            # Leaving the rename prompt by pressing any other button disarms it,
+            # so a later message can never rename the service by accident.
+            clear_action(uid)
 
     if data == JOIN_CALLBACK:
         # Re-check with a fresh API call, then either let them in or repeat the prompt.
@@ -506,7 +514,11 @@ async def user_callback(q, context, data: str):
                 tail += " • 🔁"
             rows.append([
                 user_button(
-                    f"💎 #{o['id']} • {o['plan_title']} • {tail}",
+                    (
+                        f"💎 {o['service_alias']} • {tail}"
+                        if str(o["service_alias"] or "").strip()
+                        else f"💎 #{o['id']} • {o['plan_title']} • {tail}"
+                    ),
                     callback_data=f"u:order:{o['id']}",
                     style="success" if active else "danger",
                     icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID,
@@ -1419,6 +1431,48 @@ async def user_callback(q, context, data: str):
         )
         return
 
+    if data.startswith("u:svcname:"):
+        root_oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(root_oid) if root_oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != uid
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+        ):
+            await answer(q, "این سرویس قابل نام‌گذاری نیست.", True)
+            return
+        root_oid = service_root_id(int(o["id"]))
+        set_action(uid, "service_alias", str(root_oid))
+        await edit(
+            q,
+            "✏️ <b>نام سرویس</b>\n\n"
+            "یک نام کوتاه (حداکثر ۳۲ کاراکتر) برای این سرویس بفرست؛ همین نام در فهرست سرویس‌هایت نمایش داده می‌شود.\n"
+            "برای لغو، دکمه بازگشت را بزن.",
+            InlineKeyboardMarkup([
+                [user_button("❌ انصراف", callback_data=f"u:order:{root_oid}", style="danger")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:svcnameclr:"):
+        root_oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(root_oid) if root_oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != uid
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+        ):
+            await answer(q, "این سرویس قابل نام‌گذاری نیست.", True)
+            return
+        clear_action(uid)
+        root_id, _ = set_service_alias(int(o["id"]), "")
+        audit(uid, "service_alias_clear", str(root_id))
+        await restamp_xui_comment(root_id)
+        await user_callback(q, context, f"u:order:{root_id}")
+        return
+
     if data.startswith("u:order:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
@@ -1446,6 +1500,12 @@ async def user_callback(q, context, data: str):
                         "🌐 لینک مرورگر کانفیگ", callback_data=f"u:portal:{oid}",
                         style="primary",
                     )])
+                root_oid = service_root_id(int(o["id"]))
+                if service_alias(root_oid):
+                    rows.append([user_button("✏️ تغییر نام سرویس", callback_data=f"u:svcname:{root_oid}", style="primary")])
+                    rows.append([user_button("🗑 حذف نام سرویس", callback_data=f"u:svcnameclr:{root_oid}", style="primary")])
+                else:
+                    rows.append([user_button("✏️ نام سرویس", callback_data=f"u:svcname:{root_oid}", style="primary")])
                 if order_allows_renew(o):
                     rows.append([user_button("🔄 تمدید سریع سرویس", callback_data=f"u:renew:{oid}", style="success", icon_custom_emoji_id=CUSTOM_EMOJI_SERVICE_ID)])
                     p_now = get_plan(o["plan_id"]) if o["plan_id"] else None

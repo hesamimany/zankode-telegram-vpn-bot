@@ -705,8 +705,11 @@ def payment_text(o) -> str:
 def user_order_text(o) -> str:
     exp_label = "بدون انقضا ♾" if order_has_no_expiry(o) else fmt_days(o['duration_days'] or 30)
     vol_line = "" if order_is_manual(o) else f"📊 حجم سرویس: {fmt_gb(o['xui_traffic_gb_snapshot'])}\n"
+    alias = service_alias(int(o["id"]))
+    alias_line = f"🏷 نام سرویس: <b>{esc(alias)}</b>\n" if alias else ""
     s = (
         f"📦 <b>سفارش #{o['id']}</b>\n\n"
+        f"{alias_line}"
         f"⚡ {esc(o['plan_title'])}\n"
         f"📅 مدت اعتبار: {exp_label}\n"
         f"{vol_line}"
@@ -1013,6 +1016,9 @@ def admin_order_text(o) -> str:
             xui_part += f"\n🔄 آخرین Sync: <b>{esc(xsvc['last_sync_at'])}</b>"
         if xsvc["last_error"]:
             xui_part += f"\n⚠️ <code>{esc(str(xsvc['last_error'])[:180])}</code>"
+    alias = service_alias(int(o["id"]))
+    if alias:
+        xui_part += f"\n🏷 نام سرویس کاربر: <b>{esc(alias)}</b>"
     # Payment detail an admin needs to reconcile a transfer: which card the buyer
     # said they would pay from, and which destination card / chain we showed.
     method = str(o["payment_method"] or "card")

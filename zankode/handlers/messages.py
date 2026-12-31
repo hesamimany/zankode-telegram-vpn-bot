@@ -181,6 +181,42 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if await admin_action(update, context, a):
             return
 
+    if a and a["action"] == "service_alias":
+        root_oid = to_int(a["payload"] or "")
+        o = get_order(root_oid) if root_oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != u.id
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+        ):
+            clear_action(u.id)
+            await m.reply_text("این سرویس قابل نام‌گذاری نیست.", reply_markup=main_kb(u.id))
+            return
+        if not m.text:
+            await m.reply_text("نام سرویس را به صورت متن بفرست.")
+            return
+        value = clean_service_alias(m.text)
+        if not value:
+            await m.reply_text("❌ نام معتبر نیست؛ یک متن کوتاه بفرست.")
+            return
+        if len(value) > ALIAS_MAX_LEN:
+            await m.reply_text(f"❌ نام سرویس حداکثر {ALIAS_MAX_LEN} کاراکتر است؛ کوتاه‌تر بفرست.")
+            return
+        root_id, saved = set_service_alias(root_oid, value)
+        clear_action(u.id)
+        audit(u.id, "service_alias", f"{root_id};{saved}")
+        await restamp_xui_comment(root_id)
+        await m.reply_text(
+            f"✅ نام سرویس «{esc(saved)}» ذخیره شد.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [user_button("↩️ سرویس من", callback_data=f"u:order:{root_id}", style="primary")],
+                [user_button("💎 سرویس‌های من", callback_data="u:services", style="success")],
+            ]),
+        )
+        return
+
     if a and a["action"] == "wallet_topup_amount":
         if not m.text:
             await m.reply_text("مبلغ شارژ را فقط به صورت عددی بفرست.")
@@ -397,6 +433,7 @@ async def messages(update: Update, context: ContextTypes.DEFAULT_TYPE):
 USER_ACTION_NAMES = frozenset({
     "receipt", "wallet_receipt", "wallet_topup_amount", "gift_redeem",
     "coupon", "bonus_code", "payer_card", "support", "ticket_comment",
+    "service_alias",
 })
 
 

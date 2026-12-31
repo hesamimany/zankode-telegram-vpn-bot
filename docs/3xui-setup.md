@@ -78,7 +78,19 @@ A slot is consumed by every non-cancelled order of that plan, so capacity is res
 
 Admin → plan → **🛰 اعمال گروهی Inbound روی کاربران پلن** re-applies an inbound set to every live XUI client of that plan in one step: missing inbounds are attached, previous inbounds are detached, the local mapping is updated, and the plan default is updated for future purchases. Per-client failures are reported and do not block the rest; subscription links, quota and expiry are untouched.
 
-## 10. User-facing output
+## 10. Panel comment and Telegram identity
+
+Every panel stamp uses one canonical comment built by `services.xui_client_comment()`:
+
+```
+<brand> | svc #<root order> | <alias> | <plan title> | tg <user id> @<username> <full name>
+```
+
+The same string is written on client create, on renewal (always keyed on the ROOT order, so a renewal never rewrites it to something else), after a customer renames the service, and for the free `test-<uid>` client (without the service/plan parts). The cap is 250 characters; when it bites, only the alias/plan middle shrinks, so `svc #…` and the Telegram identity always survive. `tgId` is the owner's numeric Telegram id (`0` only for admin-created panel clients).
+
+The customer alias itself lives in the bot database (`orders.service_alias` on the root order) so it works for inventory and manual services too; pushing it to 3X-UI is best-effort and a failed panel update never blocks saving the name. A username/name change reaches the panel on the next renewal or rename — there is no background restamp loop.
+
+## 11. User-facing output
 
 Buyers never see panel terminology. Delivered credentials are the subscription URL (or, without a subscription template, panel links whose profile name is rewritten to the shop name), and order/status screens report service state without panel wording or the internal `zk_...` client identifier.
 

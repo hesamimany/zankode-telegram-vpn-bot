@@ -118,6 +118,17 @@
   - Block/unblock (`a:ublock:` → `a:ublockok:`) and role revoke (`a:arevoke:` → `a:arevokeok:`) now ask for confirmation first.
   - Reversible actions (order reject, block toggle, role grant/revoke) can be undone from **↩️ بازگردانی** (`a:undo`) within 5 minutes, per admin.
   - Pending receipts can be multi-selected (`a:batch`) and approved or rejected together with one reason (`a:batchdo:`).
+- **Customer-named services + Telegram identity in the 3X-UI panel.** Services can be
+  given a short alias (≤32 chars, `orders.service_alias` on the root order so renewals
+  and gifts inherit it): **✏️ نام سرویس / 🗑 حذف نام سرویس** on the order page
+  (`u:svcname:` / `u:svcnameclr:`, staged as the `service_alias` text action), shown on
+  the «سرویس‌های من» buttons, the order page and the admin order/user views. Every
+  panel stamp (create, renew, alias change, test client) now renders one canonical
+  comment via `services.xui_client_comment()` — `brand | svc #root | alias | plan |
+  tg <id> @username <name>` (≤250 chars, identity always kept) — so renewals no longer
+  overwrite the comment with a bare `Zankode renewal #N`, and `tgId` stays the owner's
+  Telegram id. Renaming re-stamps the panel client best-effort. Migration v9 adds the
+  column; `tests/test_service_alias.py` covers the flow.
 
 ### Fixed
 - **Ticket-answered admin notification no longer repeats the actor line.** `send_ticket_reply` passed the actor (`👤 name • HH:MM`) as `extra`, while `resolve_admin_alerts` already prints it, so other admins saw the same line twice. The note now carries the ticket's user (name + id), category/priority and a short reply excerpt instead.

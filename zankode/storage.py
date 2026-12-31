@@ -331,6 +331,7 @@ def init_db():
             delivery_attempts INTEGER NOT NULL DEFAULT 0,
             no_expiry_snapshot INTEGER NOT NULL DEFAULT 0,
             is_gift INTEGER NOT NULL DEFAULT 0,
+            service_alias TEXT NOT NULL DEFAULT '',
             payer_card TEXT,
             payer_card_bank TEXT,
             payment_method TEXT NOT NULL DEFAULT 'card',
@@ -702,6 +703,8 @@ def init_db():
         ensure_column(c, "tickets", "rating", "INTEGER")
         ensure_column(c, "tickets", "rating_comment", "TEXT")
         ensure_column(c, "orders", "is_gift", "INTEGER NOT NULL DEFAULT 0")
+        # Customer-chosen service name (root order owns it; renewals inherit).
+        ensure_column(c, "orders", "service_alias", "TEXT NOT NULL DEFAULT ''")
         # Card-to-card payer proof + frozen destination snapshot. The snapshot
         # is what the buyer was actually told to pay; editing the card list must
         # never rewrite it.
@@ -2994,6 +2997,37 @@ def buyer_orders(uid: int, page: int, per_page: int = 10):
             "ORDER BY completed_at DESC,id DESC LIMIT ? OFFSET ?",
             (uid, COMPLETED, per_page + 1, off)
         ).fetchall()
+
+ALIAS_MAX_LEN = 32
+
+
+def clean_service_alias(text: str) -> str:
+    """One-line, printable customer label; empty means "no alias"."""
+    raw = " ".join(str(text or "").split())
+    return "".join(ch for ch in raw if ch.isprintable()).strip()
+
+
+def service_alias(order_id: int) -> str:
+    """Alias of the service (stored on the root order; renewals share it)."""
+    root_id = service_root_id(int(order_id))
+    with db() as c:
+        row = c.execute(
+            "SELECT service_alias FROM orders WHERE id=?", (root_id,)
+        ).fetchone()
+    return str(row["service_alias"] or "") if row else ""
+
+
+def set_service_alias(order_id: int, alias: str):
+    """Write the alias on the root order. Returns ``(root_id, saved_alias)``."""
+    root_id = service_root_id(int(order_id))
+    value = clean_service_alias(alias)
+    with db() as c:
+        c.execute(
+            "UPDATE orders SET service_alias=?,updated_at=? WHERE id=?",
+            (value, now(), root_id),
+        )
+    return root_id, value
+
 
 def service_root_id(oid: int) -> int:
     """Return the canonical root order for a service/renewal chain."""
