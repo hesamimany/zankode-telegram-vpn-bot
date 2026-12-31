@@ -145,6 +145,9 @@ SCHEMA: dict[str, SettingSpec] = {
     "loyalty_points_per_1000": _i("1", 0, 100000),
     "loyalty_point_toman": _i("100", 1, 1_000_000),
     "loyalty_min_redeem": _i("100", 1, 10_000_000),
+    "loyalty_expire_days": _i("0", 0, 3650),
+    "loyalty_streak_reward": _i("0", 0, 10_000),
+    "loyalty_streak_last_day": _s("", 40),
     "loyalty_tier_silver": _i("500", 0, 1_000_000_000),
     "loyalty_tier_gold": _i("2000", 0, 1_000_000_000),
     # campaigns

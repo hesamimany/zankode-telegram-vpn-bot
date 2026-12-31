@@ -525,6 +525,11 @@ async def operations_watch_loop(app: Application):
                 await process_trial_followup(app.bot)
             except Exception:
                 log.warning("trial follow-up pass failed", exc_info=True)
+            try:
+                from .features.loyalty import process_loyalty_daily
+                await run_in_thread(process_loyalty_daily)
+            except Exception:
+                log.warning("loyalty daily pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)

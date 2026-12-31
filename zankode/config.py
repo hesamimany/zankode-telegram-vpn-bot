@@ -155,6 +155,10 @@ DEFAULTS = {
     "loyalty_points_per_1000": "1",
     "loyalty_point_toman": "100",
     "loyalty_min_redeem": "100",
+    # Points expiry after N days (0 = never) and daily streak reward points (0 = off).
+    "loyalty_expire_days": "0",
+    "loyalty_streak_reward": "0",
+    "loyalty_streak_last_day": "",
     "loyalty_tier_silver": "500",
     "loyalty_tier_gold": "2000",
     # Campaign promo deep links (auto coupon codes).
