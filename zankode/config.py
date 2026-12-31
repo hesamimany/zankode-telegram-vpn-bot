@@ -108,6 +108,10 @@ DEFAULTS = {
     "crypto_rate_updated_at": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
+    # Optional admin overrides for the install guide screen (empty = built-in).
+    "install_guide_android": "",
+    "install_guide_ios": "",
+    "install_guide_windows": "",
     "user_icon_shop": "",
     "user_icon_account": "",
     "user_icon_services": "",

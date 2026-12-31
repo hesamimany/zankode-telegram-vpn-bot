@@ -137,6 +137,7 @@ def _subscription_screen_kb(oid: int, has_qr: bool):
     rows = []
     if has_qr:
         rows.append([user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="success")])
+    rows.append([user_button("📲 راه‌نمای اتصال", callback_data="u:install", style="primary")])
     rows.append([user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")])
     rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
     return InlineKeyboardMarkup(rows)
@@ -1339,6 +1340,25 @@ async def user_callback(q, context, data: str):
         )
         return
 
+    if data == "u:install" or data.startswith("u:install:"):
+        from ..features import install_guide as ig
+
+        platform = ig.normalize_platform(data.rsplit(":", 1)[1]) if data.startswith("u:install:") else ""
+        if not platform:
+            rows = [[user_button(ig.PLATFORM_LABELS[code], callback_data=f"u:install:{code}", style="primary")]
+                    for code in ig.PLATFORMS]
+            rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
+            await edit(q, ig.hub_text(), InlineKeyboardMarkup(rows))
+            return
+        text = ig.guide_text(platform)
+        rows = [
+            [user_button("📡 لینک اشتراک", callback_data="u:services", style="success"),
+             user_button("📲 سیستم‌عامل دیگر", callback_data="u:install", style="primary")],
+            [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
+        ]
+        await edit(q, text, InlineKeyboardMarkup(rows))
+        return
+
     if data.startswith("u:svcreset:"):
         oid = to_int(data.rsplit(":", 1)[1])
         o = get_order(oid) if oid is not None else None
@@ -1702,6 +1722,7 @@ async def user_callback(q, context, data: str):
                         "🌐 لینک مرورگر کانفیگ", callback_data=f"u:portal:{oid}",
                         style="primary",
                     )])
+                rows.append([user_button("📲 راه‌نمای اتصال", callback_data="u:install", style="primary")])
                 root_oid = service_root_id(int(o["id"]))
                 if service_alias(root_oid):
                     rows.append([user_button("✏️ تغییر نام سرویس", callback_data=f"u:svcname:{root_oid}", style="primary")])
