@@ -1882,25 +1882,33 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:support":
+        from ..i18n import t_user
+
         clear_action(uid)
         t = open_ticket_for_user(uid)
         if t:
             tid = int(t["id"])
             unread = ticket_unread_for_user(uid)
             head = (
-                f"🎫 <b>پشتیبانی {esc(brand())}</b>\n\n"
-                f"تیکت باز شما: <b>#{tid}</b> • {ticket_category_text(t)}\n"
-                f"📌 وضعیت: {ticket_status_text(t)}"
+                t_user(uid, "support.title", brand=esc(brand())) + "\n\n"
+                + t_user(
+                    uid, "support.open_ticket", id=tid,
+                    category=ticket_category_text(t, int(uid)),
+                ) + "\n"
+                + t_user(uid, "support.status", status=ticket_status_text(t, int(uid)))
             )
             if unread:
-                head += f"\n📨 {unread} پاسخ خوانده‌نشده دارید."
-            await edit(q, head + "\n\nگفتگو را ببینید یا ادامه دهید:", support_hub_kb(t, unread))
+                head += "\n" + t_user(uid, "support.unread", count=unread)
+            await edit(
+                q,
+                head + "\n\n" + t_user(uid, "support.hub_prompt"),
+                support_hub_kb(t, unread, int(uid)),
+            )
         else:
             await edit(
                 q,
-                "🎫 <b>پشتیبانی</b>\n\n"
-                "موضوع تیکت را انتخاب کن تا سریع‌تر به تیم مربوط برسد:",
-                ticket_category_kb(),
+                t_user(uid, "support.heading") + "\n\n" + t_user(uid, "support.choose_category"),
+                ticket_category_kb(int(uid)),
             )
         return
 
