@@ -201,7 +201,9 @@ async def render_loyalty_admin(q):
         f"💸 ارزش هر امتیاز: <b>{money(setting_int('loyalty_point_toman', 100))}</b>\n"
         f"🔁 حداقل امتیاز تبدیل: <b>{setting_int('loyalty_min_redeem', 100)}</b>\n"
         f"🥈 آستانه نقره‌ای: <b>{setting_int('loyalty_tier_silver', 500)}</b> امتیاز\n"
-        f"🥇 آستانه طلایی: <b>{setting_int('loyalty_tier_gold', 2000)}</b> امتیاز\n\n"
+        f"🥇 آستانه طلایی: <b>{setting_int('loyalty_tier_gold', 2000)}</b> امتیاز\n"
+        f"⌛ انقضای امتیاز: <b>{setting_int('loyalty_expire_days', 0)}</b> روز{' (خاموش)' if setting_int('loyalty_expire_days', 0) <= 0 else ''}\n"
+        f"📅 امتیاز حضور روزانه: <b>{setting_int('loyalty_streak_reward', 0)}</b>{' (خاموش)' if setting_int('loyalty_streak_reward', 0) <= 0 else ''}\n\n"
         "ضریب سطح‌ها: برنزی ×۱ • نقره‌ای ×۱.۲۵ • طلایی ×۱.۵",
         InlineKeyboardMarkup([
             [InlineKeyboardButton(
@@ -216,7 +218,11 @@ async def render_loyalty_admin(q):
                 InlineKeyboardButton("🔁 حداقل تبدیل", callback_data="a:loyprompt:min"),
                 InlineKeyboardButton("🥈 آستانه نقره", callback_data="a:loyprompt:silver"),
             ],
-            [InlineKeyboardButton("🥇 آستانه طلا", callback_data="a:loyprompt:gold")],
+            [
+                InlineKeyboardButton("🥇 آستانه طلا", callback_data="a:loyprompt:gold"),
+                InlineKeyboardButton("⌛ انقضای امتیاز", callback_data="a:loyprompt:expire"),
+            ],
+            [InlineKeyboardButton("📅 امتیاز حضور روزانه", callback_data="a:loyprompt:streak")],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )

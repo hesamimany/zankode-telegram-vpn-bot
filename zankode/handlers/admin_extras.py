@@ -107,6 +107,8 @@ async def handle_extra_callback(q, context, data: str, aid: int) -> bool:
             "min": ("loyalty_min_redeem", "🔁 حداقل چند امتیاز برای تبدیل به کیف پول؟"),
             "silver": ("loyalty_tier_silver", "🥈 آستانه امتیاز سطح نقره‌ای؟"),
             "gold": ("loyalty_tier_gold", "🥇 آستانه امتیاز سطح طلایی؟"),
+            "expire": ("loyalty_expire_days", "⌛ امتیازها بعد از چند روز منقضی شوند؟ (۰ = هرگز)"),
+            "streak": ("loyalty_streak_reward", "📅 امتیاز هدیه برای هر روز حضور پشت‌سرهم؟ (۰ = خاموش)"),
         }
         entry = prompts.get(key)
         if not entry:
