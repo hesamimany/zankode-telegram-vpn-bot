@@ -535,6 +535,11 @@ async def operations_watch_loop(app: Application):
                 await process_reconcile(app.bot)
             except Exception:
                 log.warning("reconcile pass failed", exc_info=True)
+            try:
+                from .features.owner_alerts import process_owner_alerts
+                await process_owner_alerts(app.bot)
+            except Exception:
+                log.warning("owner alert pass failed", exc_info=True)
             await process_old_unpaid_orders(app.bot)
             await check_test_low_stock(app.bot)
             await process_ticket_sla(app.bot)

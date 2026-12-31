@@ -123,6 +123,9 @@ DEFAULTS = {
     "flood_alerted_at": "",
     # Daily panel/DB reconcile marker (features/reconcile.py).
     "reconcile_last_day": "",
+    # Owner alerting (features/owner_alerts.py): error-spike threshold + baselines.
+    "owner_alert_error_spike": "10",
+    "owner_alert_error_baseline": "0",
     "force_join_enabled": "0",
     "force_join_channel": "",
     # Optional admin overrides for the install guide screen (empty = built-in).

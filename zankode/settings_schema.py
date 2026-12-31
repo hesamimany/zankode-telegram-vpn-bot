@@ -125,6 +125,8 @@ SCHEMA: dict[str, SettingSpec] = {
     "flood_new_user_per_min": _i("0", 0, 100000),
     "flood_alerted_at": _s("", 40),
     "reconcile_last_day": _s("", 40),
+    "owner_alert_error_spike": _i("10", 1, 100000),
+    "owner_alert_error_baseline": _s("0", 40),
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
