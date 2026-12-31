@@ -1383,8 +1383,10 @@ async def render_coupons(q, page: int = 0):
         if coupon_scope(cp)[0] != COUPON_SCOPE_ALL:
             mark += "🧩"
         left = "∞" if remaining is None else str(remaining)
+        countdown = coupon_expiry_label(cp)
+        tail = f" • ⏳ {countdown}" if countdown else ""
         rows.append([InlineKeyboardButton(
-            f"{mark} {cp['code']} • {coupon_value_label(cp)} • مانده {left}",
+            f"{mark} {cp['code']} • {coupon_value_label(cp)} • مانده {left}{tail}",
             callback_data=f"a:coupon:{cp['id']}"
         )])
 

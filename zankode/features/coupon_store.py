@@ -212,6 +212,31 @@ def coupon_expired(cp) -> bool:
     return bool(expires_at) and expires_at <= now()
 
 
+def coupon_expiry_label(cp) -> str:
+    """Human countdown for a coupon ("۳ روز مانده" / "منقضی"); "" when it never expires."""
+    expires_at = str(_coupon_field(cp, "expires_at", "") or "")
+    if not expires_at:
+        return ""
+    if expires_at <= now():
+        return "منقضی"
+    try:
+        from ..utils import parse_db_dt
+
+        then = parse_db_dt(expires_at)
+        if then is None:
+            return ""
+        seconds = (then - iran_now()).total_seconds()
+    except Exception:
+        return ""
+    if seconds <= 0:
+        return "منقضی"
+    days = int(seconds // 86400)
+    if days >= 1:
+        return f"{days} روز مانده"
+    hours = max(1, int((seconds + 3599) // 3600))
+    return f"{hours} ساعت مانده"
+
+
 def coupon_remaining(cp) -> Optional[int]:
     """Uses left, or ``None`` when the code has no cap."""
     max_uses = int(cp["max_uses"] or 0)

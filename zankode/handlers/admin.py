@@ -1597,7 +1597,8 @@ async def admin_callback(q, context, data: str):
             f"استفاده: {cp['used_count']} / {'∞' if remaining is None else cp['max_uses']}"
             f" • مانده: <b>{remaining_txt}</b>",
             f"وضعیت: {'فعال ✅' if cp['is_active'] else 'غیرفعال ⛔'}",
-            f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>",
+            f"انقضا: <b>{esc(expires_at) or 'بدون انقضا'}</b>"
+            + (f" (⏳ {esc(coupon_expiry_label(cp))})" if coupon_expiry_label(cp) else ""),
             f"محدوده: <b>{esc(coupon_scope_label(cp))}</b>",
         ]
         if min_amount:
