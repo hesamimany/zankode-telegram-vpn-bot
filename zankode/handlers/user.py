@@ -1298,6 +1298,8 @@ async def user_callback(q, context, data: str):
         total = human_bytes(st.total_bytes) if st.total_bytes > 0 else "نامحدود"
         remaining = human_bytes(st.remaining_bytes) if st.remaining_bytes >= 0 else "نامحدود"
         online = "آنلاین 🟢" if st.online is True else ("آفلاین ⚪" if st.online is False else "نامشخص")
+        bar = usage_bar(st.used_bytes, st.total_bytes)
+        bar_line = f"<code>{bar}</code>\n" if bar else ""
         live_rows = [[user_button("🔄 بروزرسانی", callback_data=f"u:xui:{oid}", style="primary")]]
         if not int(o["is_gift"] or 0) and _order_subscription_url(o):
             live_rows.append([
@@ -1327,6 +1329,7 @@ async def user_callback(q, context, data: str):
             f"📦 {esc(o['plan_title'])}\n"
             f"📌 {'فعال ✅' if st.enabled else 'غیرفعال ⛔'} • {online}\n"
             f"📊 مصرف: <b>{human_bytes(st.used_bytes)}</b> از <b>{total}</b>\n"
+            f"{bar_line}"
             f"📥 باقی‌مانده: <b>{remaining}</b>\n"
             f"📱 IP Limit: <b>{st.limit_ip}</b>\n"
             f"📅 انقضا: <b>{expiry}</b>",

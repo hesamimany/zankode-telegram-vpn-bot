@@ -177,5 +177,30 @@ class SubscriptionScreenTests(_Base):
         self.assertIn(SUB_URL, text)
 
 
+class UsageBarTests(unittest.TestCase):
+    def test_layout_for_typical_percentages(self):
+        from zankode.ui import usage_bar
+
+        self.assertEqual(usage_bar(0, 1000, width=10).count("▓"), 0)
+        self.assertIn("0٪", usage_bar(0, 1000, width=10))
+        bar = usage_bar(550, 1000, width=10)
+        self.assertEqual(bar.count("▓"), 6)
+        self.assertEqual(bar.count("░"), 4)
+        self.assertIn("55٪", bar)
+
+    def test_full_and_over_quota_clamp(self):
+        from zankode.ui import usage_bar
+
+        self.assertEqual(usage_bar(1000, 1000, width=10), "▓" * 10 + " 100٪")
+        self.assertIn("100٪", usage_bar(2000, 1000, width=10))
+
+    def test_unlimited_or_bad_values_return_empty(self):
+        from zankode.ui import usage_bar
+
+        self.assertEqual(usage_bar(500, 0), "")
+        self.assertEqual(usage_bar("x", 100), "")
+        self.assertEqual(usage_bar(None, None), "")
+
+
 if __name__ == "__main__":
     unittest.main()
