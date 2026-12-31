@@ -1052,17 +1052,32 @@ async def user_callback(q, context, data: str):
             balance = int(row["wallet_balance"] or 0) if row else 0
             if balance < amount:
                 c.rollback()
+                shortfall_amt = amount - balance
                 shortfall = (
-                    f"⚠️ موجودی کیف پول کافی نیست؛ کمبود: {money(amount - balance)}"
+                    f"⚠️ موجودی کیف پول کافی نیست؛ کمبود: {money(shortfall_amt)}"
                 )
                 await answer(q, shortfall, True)
                 # The router already answered this callback, so Telegram drops
                 # the alert above; re-render the screen with the warning so the
                 # press always produces visible feedback.
+                minimum = max(1000, to_int(setting("wallet_min_topup", "50000")) or 50000)
+                # Round the missing amount up to the nearest 5,000 Toman (and at
+                # least the configured minimum) so one tap covers the shortfall.
+                topup_amount = min(
+                    100_000_000, max(minimum, ((shortfall_amt + 4999) // 5000) * 5000)
+                )
+                base = payer_card_kb(oid) if not str(o["payer_card"] or "") else payment_kb(oid)
+                kb = InlineKeyboardMarkup(
+                    [[user_button(
+                        f"➕ شارژ {money(topup_amount)}",
+                        callback_data=f"u:wtopup:{topup_amount}",
+                        style="success",
+                    )]] + [list(row) for row in base.inline_keyboard]
+                )
                 if not str(o["payer_card"] or ""):
-                    await edit(q, PAYER_CARD_PROMPT + f"\n\n{shortfall}", payer_card_kb(oid))
+                    await edit(q, PAYER_CARD_PROMPT + f"\n\n{shortfall}", kb)
                 else:
-                    await edit(q, payment_text(o) + f"\n\n{shortfall}", payment_kb(oid))
+                    await edit(q, payment_text(o) + f"\n\n{shortfall}", kb)
                 return
             paid_at = now()
             cur = c.execute(
