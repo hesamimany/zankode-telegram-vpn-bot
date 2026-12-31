@@ -13,3 +13,15 @@ select = ["E9", "F63", "F82"]
 branch = false
 source = ["zankode"]
 omit = ["tests/*", ".venv/*"]
+
+[tool.pyright]
+# Type gate covers the typed feature modules only: the monoliths use wildcard
+# imports (`from .config import *`) and untyped DB cursors, so a full-tree run
+# would be noise. New features land in zankode/features and are checked here.
+include = ["zankode/features", "zankode/i18n.py"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+# `db()` hands back untyped rows (`Row | None`), so `.fetchone()[...]` lookups
+# are flagged on every screen builder even when guarded by an `if not row`.
+reportOptionalSubscript = "none"
+reportOptionalMemberAccess = "none"

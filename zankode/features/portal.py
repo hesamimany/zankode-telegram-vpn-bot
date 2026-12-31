@@ -149,8 +149,8 @@ button{{background:#22c55e;border:0;color:#052e16;font-weight:700;padding:10px 1
 class _PortalHandler(BaseHTTPRequestHandler):
     server_version = "ZankodePortal/1.0"
 
-    def log_message(self, fmt, *args):  # keep access logs quiet/compact
-        log.info("portal: " + fmt % args)
+    def log_message(self, format, *args):  # keep access logs quiet/compact
+        log.info("portal: " + format % args)
 
     def _send(self, code: int, body: str):
         data = body.encode("utf-8")

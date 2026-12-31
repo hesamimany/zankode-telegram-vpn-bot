@@ -77,11 +77,12 @@ class DecimalProvisioningTests(unittest.TestCase):
         provisioned.sub_id = "s"
         xui.create_client = AsyncMock(return_value=provisioned)
         xui.delivery_credential = AsyncMock(return_value="vless://x")
-        s = lambda k, d="": {
-            "test_mode": "xui", "test_xui_inbound_ids": "2",
-            "test_xui_traffic_gb": "0.5", "test_xui_days": "0.5",
-            "test_xui_ip_limit": "1",
-        }.get(k, d)
+        def s(k, d=""):
+            return {
+                "test_mode": "xui", "test_xui_inbound_ids": "2",
+                "test_xui_traffic_gb": "0.5", "test_xui_days": "0.5",
+                "test_xui_ip_limit": "1",
+            }.get(k, d)
         with patch.object(ta, "get_test_claim", return_value=None), \
              patch.object(ta, "test_ready", return_value=(True, "")), \
              patch.object(ta, "setting", side_effect=s), \
@@ -141,19 +142,22 @@ class SuffixParsingTests(unittest.TestCase):
 class SuffixedProvisioningTests(unittest.TestCase):
     def test_500m_and_12h_reach_the_panel_correctly(self):
         """The user's exact case: 500 MB quota, 12 hour test."""
-        import asyncio, time
+        import asyncio
+        import time
         xui = MagicMock()
-        provisioned = MagicMock(); provisioned.sub_id = "s"
+        provisioned = MagicMock()
+        provisioned.sub_id = "s"
         xui.create_client = AsyncMock(return_value=provisioned)
         xui.delivery_credential = AsyncMock(return_value="vless://x")
         # stored as GB floats after parsing "500M" / "12h"
         stored_gb = "%.10g" % parse_size_gb("500M")
         stored_days = "%.10g" % parse_days("12h")
-        s = lambda k, d="": {
-            "test_mode": "xui", "test_xui_inbound_ids": "2",
-            "test_xui_traffic_gb": stored_gb, "test_xui_days": stored_days,
-            "test_xui_ip_limit": "1",
-        }.get(k, d)
+        def s(k, d=""):
+            return {
+                "test_mode": "xui", "test_xui_inbound_ids": "2",
+                "test_xui_traffic_gb": stored_gb, "test_xui_days": stored_days,
+                "test_xui_ip_limit": "1",
+            }.get(k, d)
         with patch.object(ta, "get_test_claim", return_value=None), \
              patch.object(ta, "test_ready", return_value=(True, "")), \
              patch.object(ta, "setting", side_effect=s), \

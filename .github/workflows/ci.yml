@@ -16,6 +16,13 @@ jobs:
         run: python -m pip install ruff
       - name: Ruff (syntax + undefined names)
         run: ruff check zankode tests scripts
+      - name: Ruff (E/F on feature modules and tests)
+        # Broader rule set for code written under zankode/features and tests.
+        # F401 is ignored on purpose: feature modules re-export storage/utils
+        # helpers through `import *`, F403/F405 because wildcard imports are the
+        # house style of the legacy monoliths, E501 because the project uses a
+        # 140-column limit that ruff's E501 default disagrees with.
+        run: ruff check --select E,F --ignore F401,F403,F405,E501 zankode/features tests
 
   test:
     runs-on: ubuntu-latest
@@ -49,6 +56,22 @@ jobs:
         run: |
           coverage run -m unittest discover -s tests -v
           coverage report --fail-under=35
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies and pyright
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyright
+      - name: Pyright (feature modules and i18n)
+        run: pyright
 
   postgres:
     runs-on: ubuntu-latest

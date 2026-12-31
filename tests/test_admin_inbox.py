@@ -79,7 +79,7 @@ class AdminInboxTest(unittest.IsolatedAsyncioTestCase):
 
         kb = ui.admin_kb(OWNER_ID)
         labels = [b.text for row in kb.inline_keyboard for b in row]
-        self.assertTrue(any("فیش" in l and "(" in l for l in labels), labels)
+        self.assertTrue(any("فیش" in lbl and "(" in lbl for lbl in labels), labels)
 
     def test_admin_menu_has_todays_work_inbox_button(self):
         kb = ui.admin_kb(OWNER_ID)
@@ -93,7 +93,7 @@ class AdminInboxTest(unittest.IsolatedAsyncioTestCase):
         kb = ui.admin_kb(OWNER_ID)
         labels = [b.text for row in kb.inline_keyboard for b in row]
         # With no pending work, no button carries a "(N)" suffix.
-        self.assertFalse(any("(" in l and ")" in l for l in labels), labels)
+        self.assertFalse(any("(" in lbl and ")" in lbl for lbl in labels), labels)
 
     # ---------- inbox rendering ----------
 
@@ -154,7 +154,7 @@ class AdminInboxTest(unittest.IsolatedAsyncioTestCase):
 
         q = _FakeQuery(ADMIN_ID, f"a:inboxappr:{oid}:0")
         context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
-        with patch.object(admin_handlers, "render_inbox", AsyncMock()) as render_inbox:
+        with patch.object(admin_handlers, "render_inbox", AsyncMock()):
             await admin_handlers.admin_callback(q, context, q.data)
 
         self.assertTrue(q.answers and q.answers[-1][1], q.answers)  # show_alert True

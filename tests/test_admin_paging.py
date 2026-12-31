@@ -124,8 +124,8 @@ class AdminListPagingTest(unittest.IsolatedAsyncioTestCase):
         kb = edit_mock.await_args.args[2]
         labels = [b.text for row in kb.inline_keyboard for b in row]
         cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
-        self.assertTrue(any("مرتب" in l for l in labels), labels)
-        self.assertTrue(any("بازه" in l for l in labels), labels)
+        self.assertTrue(any("مرتب" in lbl for lbl in labels), labels)
+        self.assertTrue(any("بازه" in lbl for lbl in labels), labels)
         self.assertTrue(any(c.startswith("a:olist:") and "newest" in c for c in cbs), cbs)
 
     async def test_wallet_topup_approve_stays_on_the_page(self):
