@@ -27,9 +27,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             log.warning("flood guard failed", exc_info=True)
     upsert_user(u)
-    # the user can override it later from the account screen (u:lang).
+    # Admins are skipped on purpose: their digest and panel language follow the
+    # shop-wide ui_language unless they pick one from u:lang, so an English
+    # Telegram client never switches the owner to English by accident.
     try:
-        if not user_language(u.id):
+        if not user_language(u.id) and not is_admin(u.id):
             from ..i18n import detect_language
             chosen = detect_language(getattr(u, "language_code", ""))
             if chosen:

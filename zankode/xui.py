@@ -563,6 +563,12 @@ class XUIClient:
         # Keep both spellings for compatibility, but do not invent missing secrets.
         if client.get("subid") and not client.get("subId"):
             client["subId"] = client["subid"]
+        # 3X-UI returns the row ``id`` as a JSON number on GET while the update
+        # endpoint unmarshals it into a Go string field ("cannot unmarshal
+        # number into ... clientPayloadWithHwid.id of type string"). Round-
+        # tripping the payload verbatim therefore fails for every edit; coerce.
+        if client.get("id") is not None and not isinstance(client.get("id"), str):
+            client["id"] = str(client["id"])
         payload = await self._modern_request(
             "POST", f"panel/api/clients/update/{quote(email, safe='')}", json_body=client
         )
