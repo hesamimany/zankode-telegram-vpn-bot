@@ -896,19 +896,24 @@ def referral_text(uid: int, bot_username: str) -> str:
         f"<code>{esc(f'https://t.me/{bot_username}?start=ref_{uid}')}</code>"
     )
 
+def share_url(link: str, text: str) -> str:
+    """Telegram share sheet URL (``t.me/share/url``) for a link + message."""
+    return (
+        "https://t.me/share/url?url="
+        + quote(str(link or ""), safe="")
+        + "&text="
+        + quote(str(text or ""), safe="")
+    )
+
+
 def referral_kb(uid: int, bot_username: str, *, claimable: bool = False) -> InlineKeyboardMarkup:
     """Keyboard that matches referral_text(): share, claim, rewards, wallet."""
     link = f"https://t.me/{bot_username}?start=ref_{uid}"
-    share_url = (
-        "https://t.me/share/url?url="
-        + quote(link, safe="")
-        + "&text="
-        + quote(
-            f"با لینک من بیا {brand()}؛ اولین خریدت هدیه کیف پول داره، منم پورسانت می‌گیرم 👇",
-            safe=""
-        )
+    share = share_url(
+        link,
+        f"با لینک من بیا {brand()}؛ اولین خریدت هدیه کیف پول داره، منم پورسانت می‌گیرم 👇",
     )
-    rows = [[InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share_url, style="primary")]]
+    rows = [[InlineKeyboardButton("📨 فرستادن لینک برای رفیق", url=share, style="primary")]]
     if claimable:
         rows.append([
             user_menu_button(

@@ -56,14 +56,20 @@ async def render_campaigns(q, context=None):
             lines.append(f"   🔗 <code>{esc(link)}</code>")
         lines.append("")
     rows = [[InlineKeyboardButton("➕ ساخت کمپین", callback_data="a:campadd")]]
+    from ..features.campaigns import campaign_share_url
+
     for s in stats[:8]:
-        rows.append([
+        link = campaign_share_url(bot_username, s["code"], brand(), s.get("discount_percent") or 0)
+        row = [
             InlineKeyboardButton(
                 f"{'🟢' if s['is_active'] else '⛔'} {s['code']}",
                 callback_data=f"a:camptoggle:{s['id']}",
             ),
-            InlineKeyboardButton("🗑 حذف", callback_data=f"a:campdel:{s['id']}"),
-        ])
+        ]
+        if link:
+            row.append(InlineKeyboardButton("📤 اشتراک‌گذاری", url=link))
+        row.append(InlineKeyboardButton("🗑 حذف", callback_data=f"a:campdel:{s['id']}"))
+        rows.append(row)
     rows.append([InlineKeyboardButton("🔙 ابزارها", callback_data="a:more")])
     await edit(q, "\n".join(lines), InlineKeyboardMarkup(rows))
 
