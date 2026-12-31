@@ -70,6 +70,8 @@ SCHEMA: dict[str, SettingSpec] = {
     "low_stock_threshold": _i("3", 0, 1000),
     "last_daily_report": _s("", 40),
     "last_monthly_report": _s("", 40),
+    # Last version announced to admins after an update (see features/release_notes.py).
+    "last_notified_version": _s("", 40),
     "unpaid_order_expiry_hours": _i("24", 0, 8760),
     # wheel
     "wheel_enabled": _b("0"),

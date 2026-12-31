@@ -130,6 +130,16 @@ async def post_init(app: Application):
     # Maintenance must start even if an optional Telegram startup call fails.
     if "operations_task" not in app.bot_data:
         app.bot_data["operations_task"] = asyncio.create_task(operations_watch_loop(app), name="operations-watch")
+    # Announce what changed since the last released version (owner + admins).
+    # Runs after maintenance starts and swallows its own errors: a broken
+    # CHANGELOG or an unreachable Telegram must never delay boot.
+    try:
+        from .features.release_notes import notify_release
+        notified = await notify_release(app)
+        if notified:
+            log.info("announced release notes for %s", notified)
+    except Exception:
+        log.exception("release notification failed")
     try:
         resumed = schedule_unfinished_broadcasts(app)
         if resumed:

@@ -66,6 +66,7 @@ DEFAULTS = {
     "wheel_prizes": "",
     "last_daily_report": "",
     "last_monthly_report": "",
+    "last_notified_version": "",
     "unpaid_order_expiry_hours": "24",
     "test_low_stock_threshold": "3",
     "test_low_stock_alerted": "0",
