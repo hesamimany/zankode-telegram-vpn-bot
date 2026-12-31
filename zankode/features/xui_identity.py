@@ -99,6 +99,24 @@ def xui_test_client_comment(owner_uid: int) -> str:
     return compose_xui_comment(f"{_one_line(brand())} | test account", "", xui_identity_label(owner_uid))
 
 
+def _xui_client():
+    """Build an XUISettings client, honouring a ``services.XUIClient`` override.
+
+    Tests (and any runtime override) swap the client class on the services
+    module; resolving it there first keeps that hook working after this module
+    moved out of services.py.
+    """
+    try:
+        from .. import services as _services
+
+        cls = getattr(_services, "XUIClient", None)
+        if cls is not None:
+            return cls()
+    except Exception:
+        pass
+    return XUIClient()
+
+
 async def restamp_xui_comment(order_id: int) -> bool:
     """Push the canonical comment (+ tgId) to 3X-UI after an alias change."""
     root_id = service_root_id(int(order_id))
@@ -106,7 +124,7 @@ async def restamp_xui_comment(order_id: int) -> bool:
     order = get_order(root_id)
     if not svc or not order:
         return False
-    xui = XUIClient()
+    xui = _xui_client()
     if not xui.configured:
         return False
     owner_uid = int(order["service_owner_user_id"] or order["user_id"])
