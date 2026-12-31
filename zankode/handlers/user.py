@@ -1939,7 +1939,11 @@ async def user_callback(q, context, data: str):
         tid = int(t["id"])
         mark_ticket_seen(tid, "user")
         t = get_ticket(tid)
-        await edit(q, ticket_transcript_text(t, ticket_messages(tid, 8)), ticket_thread_kb(t))
+        await edit(
+            q,
+            ticket_transcript_text(t, ticket_messages(tid, 8), uid=int(uid)),
+            ticket_thread_kb(t, int(uid)),
+        )
         return
 
     if data.startswith("u:tsend:"):

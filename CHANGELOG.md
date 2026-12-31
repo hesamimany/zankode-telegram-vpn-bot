@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.15 — 2026-12-31
+
+### Fixed
+- **`/start` no longer shows the language picker and then the home page.** The picker now *replaces* the home screen and `u:setlang:<code>` edits that same message into the menu in the chosen language. Already-started accounts that never picked a language (every row created before 2.2.12) silently default to the shop language (`ui_language`, fa) instead of being asked again; only brand-new accounts get the prompt, and `/lang` reopens it on demand.
+### Changed
+- **Ticket thread localized for customers** (`ticket.*`, `ticket_prio.*`, `btn.*` keys): transcript header, subject/priority line, rating line, empty state, hint line, message sender labels (You/Support/photo/attachment) and thread buttons follow the customer's language (`ticket_transcript_text(t, msgs, uid=…)`, `ticket_thread_kb(t, uid)`, `ticket_message_line(..., uid=…)`, `ticket_priority_text(t, uid)`). Admin transcript view stays Persian.
+- **Monolith sweep, slice 6**: order flag helpers (`order_provision_mode` … `order_has_no_expiry`) moved to `features/order_flags.py`, re-exported from `storage`; `order_xui_traffic_gb` annotated `-> float` (it returns a float).
+
 ## 2.2.14 — 2026-12-31
 
 ### Changed

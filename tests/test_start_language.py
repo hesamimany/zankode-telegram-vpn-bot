@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""/start auto-detects the language for customers only — never for admins."""
+"""/start asks the language on first contact (fa default) and replaces the home screen with it."""
 
 from __future__ import annotations
 
@@ -62,10 +62,10 @@ class StartLanguageTests(unittest.TestCase):
         update = self._run_start(1201, language_code="en-US")
         self.assertEqual(storage.user_language(1201), "")
         msgs = update.effective_message
-        picker_idx = next(
-            i for i, text in enumerate(msgs.sent) if "Choose your language" in text
-        )
-        kb = msgs.kwargs[picker_idx].get("reply_markup")
+        # The picker replaces the home screen: a single message, no home keyboard.
+        self.assertEqual(len(msgs.sent), 1, msgs.sent)
+        self.assertIn("Choose your language", msgs.sent[0])
+        kb = msgs.kwargs[0].get("reply_markup")
         cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn("u:setlang:fa", cbs)
         self.assertIn("u:setlang:en", cbs)
@@ -80,6 +80,30 @@ class StartLanguageTests(unittest.TestCase):
         self._run_start(1202, is_admin=True, language_code="en-US")
         self.assertEqual(storage.user_language(1202), "")
         self.assertEqual(language_for(1202), "fa")
+
+    def test_after_language_is_chosen_start_shows_home_only(self):
+        storage.upsert_user(SimpleNamespace(id=1204, username="y", full_name="Y"))
+        storage.set_user_language(1204, "fa")
+        update = self._run_start(1204)
+        msgs = update.effective_message
+        self.assertEqual(len(msgs.sent), 1, msgs.sent)
+        self.assertNotIn("Choose your language", msgs.sent[0])
+        cbs = [
+            b.callback_data
+            for row in msgs.kwargs[0]["reply_markup"].inline_keyboard
+            for b in row
+        ]
+        self.assertIn("u:settings", cbs)
+
+    def test_already_started_user_gets_home_without_picker(self):
+        # Legacy row: exists in DB, never picked a language.
+        storage.upsert_user(SimpleNamespace(id=1205, username="z", full_name="Z"))
+        self.assertEqual(storage.user_language(1205), "")
+        update = self._run_start(1205, language_code="en-US")
+        msgs = update.effective_message
+        self.assertEqual(len(msgs.sent), 1, msgs.sent)
+        self.assertNotIn("Choose your language", msgs.sent[0])
+        self.assertEqual(storage.user_language(1205), "fa")
 
     def test_choosing_language_persists_and_opens_home(self):
         import asyncio

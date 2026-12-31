@@ -1140,10 +1140,17 @@ def ticket_category_text(t, uid: int = 0) -> str:
             return t_user(uid, name)
     return TICKET_CATEGORIES.get(key, TICKET_CATEGORIES["other"])
 
-def ticket_priority_text(t) -> str:
+def ticket_priority_text(t, uid: int = 0) -> str:
     key = str(t["priority"] or "normal")
     icon = TICKET_PRIORITY_ICONS.get(key, "")
-    return f"{icon} {TICKET_PRIORITY_LABELS.get(key, key)}".strip()
+    label = TICKET_PRIORITY_LABELS.get(key, key)
+    if uid:
+        from .i18n import CATALOG, t_user
+
+        name = f"ticket_prio.{key}"
+        if any(name in CATALOG[code] for code in CATALOG):
+            label = t_user(uid, name)
+    return f"{icon} {label}".strip()
 
 def status_label(status: str, uid: int = 0) -> str:
     """Order status text in the customer's language (falls back to STATUS)."""
@@ -1203,28 +1210,55 @@ def ticket_list_label(t) -> str:
     tail = f" • {age}" if age else ""
     return f"{dot}{icon} #{t['id']} • {cat} • {name}{tail}"
 
-def ticket_message_line(m, *, for_admin: bool = False, user_name: str = "کاربر") -> str:
+def ticket_message_line(
+    m, *, for_admin: bool = False, user_name: str = "کاربر", uid: int = 0
+) -> str:
+    from .i18n import t_user
+
+    def lab(key: str, default: str) -> str:
+        return t_user(uid, key) if uid else default
+
     direction = str(m["direction"] or "in")
     if direction == "note":
         who = "🔒 <b>یادداشت داخلی</b>"
     elif direction == "out":
-        who = "🎧 <b>پشتیبانی</b>"
+        who = lab("ticket.who_support", "🎧 <b>پشتیبانی</b>")
     else:
-        who = f"👤 <b>{esc(user_name)}</b>" if for_admin else "👤 <b>شما</b>"
+        who = (
+            f"👤 <b>{esc(user_name)}</b>"
+            if for_admin
+            else lab("ticket.who_you", "👤 <b>شما</b>")
+        )
     stamp = _ticket_time(m["created_at"])
     head = f"{who} • {stamp}" if stamp else who
     parts = [esc(str(m["body"] or "").strip())] if str(m["body"] or "").strip() else []
     if str(m["kind"] or "") == "photo":
-        parts.append("🖼 <i>عکس</i>")
-    body = "\n".join(p for p in parts if p) or "📎 <i>پیوست</i>"
+        parts.append(lab("ticket.photo", "🖼 <i>عکس</i>"))
+    body = "\n".join(p for p in parts if p) or lab("ticket.attachment", "📎 <i>پیوست</i>")
     return f"{head}\n{body}"
 
-def ticket_transcript_text(t, msgs, *, for_admin: bool = False) -> str:
+def ticket_transcript_text(t, msgs, *, for_admin: bool = False, uid: int = 0) -> str:
+    from .i18n import t_user
+
+    # Customer-facing copy follows the customer's language; the admin view keeps
+    # its Persian operator layout.
+    lang_uid = 0 if for_admin else uid
     name = str(t["full_name"] or "کاربر")
-    lines = [
-        f"🎫 <b>تیکت #{t['id']}</b> • {ticket_status_text(t)}",
-        f"🏷 موضوع: <b>{ticket_category_text(t)}</b> • ⚡ اولویت: <b>{ticket_priority_text(t)}</b>",
-    ]
+    if lang_uid:
+        head_lines = [
+            t_user(lang_uid, "ticket.header", id=t["id"], status=ticket_status_text(t, lang_uid)),
+            t_user(
+                lang_uid, "ticket.meta",
+                cat=ticket_category_text(t, lang_uid),
+                prio=ticket_priority_text(t, lang_uid),
+            ),
+        ]
+    else:
+        head_lines = [
+            f"🎫 <b>تیکت #{t['id']}</b> • {ticket_status_text(t)}",
+            f"🏷 موضوع: <b>{ticket_category_text(t)}</b> • ⚡ اولویت: <b>{ticket_priority_text(t)}</b>",
+        ]
+    lines = list(head_lines)
     if for_admin:
         lines.append(
             f"👤 {esc(name)} • 🆔 <code>{t['user_id']}</code>"
@@ -1239,17 +1273,26 @@ def ticket_transcript_text(t, msgs, *, for_admin: bool = False) -> str:
         if tags:
             lines.append("🏷 برچسب‌ها: " + " • ".join(esc(x) for x in tags))
     if int(t["rating"] or 0):
-        lines.append(f"⭐ امتیاز کاربر: <b>{int(t['rating'])}/5</b>")
+        lines.append(
+            t_user(lang_uid, "ticket.rating_line", n=int(t["rating"]))
+            if lang_uid
+            else f"⭐ امتیاز کاربر: <b>{int(t['rating'])}/5</b>"
+        )
     lines.append(divider())
     if not msgs:
-        lines.append("<i>هنوز پیامی ثبت نشده است.</i>")
+        lines.append(t_user(lang_uid, "ticket.empty") if lang_uid else "<i>هنوز پیامی ثبت نشده است.</i>")
     for m in msgs:
-        lines.append(ticket_message_line(m, for_admin=for_admin, user_name=name))
+        lines.append(ticket_message_line(m, for_admin=for_admin, user_name=name, uid=lang_uid))
     lines.append(divider())
-    if str(t["status"]) == "closed":
-        lines.append("✅ این تیکت بسته شده است؛ اگر موضوع ادامه دارد می‌توانید بازش کنید.")
-    else:
-        lines.append("✍️ پیام بعدی را همین‌جا بفرستید؛ گفتگو ادامه پیدا می‌کند.")
+    key = "ticket.closed_hint" if str(t["status"]) == "closed" else "ticket.open_hint"
+    lines.append(
+        t_user(lang_uid, key) if lang_uid
+        else (
+            "✅ این تیکت بسته شده است؛ اگر موضوع ادامه دارد می‌توانید بازش کنید."
+            if str(t["status"]) == "closed"
+            else "✍️ پیام بعدی را همین‌جا بفرستید؛ گفتگو ادامه پیدا می‌کند."
+        )
+    )
     return "\n".join(lines)
 
 def ticket_stats_line() -> str:
@@ -1305,21 +1348,35 @@ def support_hub_kb(t, unread: int = 0, uid: int = 0) -> InlineKeyboardMarkup:
     rows.append([user_menu_button("home", lab("btn.home"), callback_data="u:home", style="danger")])
     return InlineKeyboardMarkup(rows)
 
-def ticket_thread_kb(t) -> InlineKeyboardMarkup:
+def ticket_thread_kb(t, uid: int = 0) -> InlineKeyboardMarkup:
+    from .i18n import t_user
+
+    defaults = {
+        "btn.write_msg": "✍️ نوشتن پیام",
+        "btn.close_ticket": "✅ بستن تیکت",
+        "btn.reopen_ticket": "🔄 بازگشایی تیکت",
+        "btn.rate_ticket": "⭐ ثبت امتیاز",
+        "btn.back_support": "🔙 بازگشت به پشتیبانی",
+        "btn.home": "منوی اصلی",
+    }
+
+    def lab(key: str) -> str:
+        return t_user(uid, key) if uid else defaults[key]
+
     tid = int(t["id"])
     rows = []
     if str(t["status"]) == "open":
         rows.append([user_button(
-            "✍️ نوشتن پیام", callback_data=f"u:tsend:{tid}", style="success",
+            lab("btn.write_msg"), callback_data=f"u:tsend:{tid}", style="success",
             icon_custom_emoji_id=CUSTOM_EMOJI_SUPPORT_ID,
         )])
-        rows.append([user_button("✅ بستن تیکت", callback_data=f"u:tclose:{tid}", style="danger")])
+        rows.append([user_button(lab("btn.close_ticket"), callback_data=f"u:tclose:{tid}", style="danger")])
     else:
-        rows.append([user_button("🔄 بازگشایی تیکت", callback_data=f"u:treopen:{tid}", style="success")])
+        rows.append([user_button(lab("btn.reopen_ticket"), callback_data=f"u:treopen:{tid}", style="success")])
         if not int(t["rating"] or 0):
-            rows.append([user_button("⭐ ثبت امتیاز", callback_data=f"u:trate:{tid}:0", style="primary")])
-    rows.append([user_button("🔙 بازگشت به پشتیبانی", callback_data="u:support", style="danger")])
-    rows.append([user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")])
+            rows.append([user_button(lab("btn.rate_ticket"), callback_data=f"u:trate:{tid}:0", style="primary")])
+    rows.append([user_button(lab("btn.back_support"), callback_data="u:support", style="danger")])
+    rows.append([user_menu_button("home", lab("btn.home"), callback_data="u:home", style="danger")])
     return InlineKeyboardMarkup(rows)
 
 def ticket_csat_kb(tid: int) -> InlineKeyboardMarkup:

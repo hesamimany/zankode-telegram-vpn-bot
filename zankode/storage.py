@@ -2139,91 +2139,6 @@ def service_root_order(oid: int):
     return get_order(service_root_id(oid))
 
 
-def order_provision_mode(o) -> str:
-    if not o:
-        return "inventory"
-    try:
-        value = o["provision_mode_snapshot"]
-    except (KeyError, IndexError):
-        value = None
-    if value:
-        return str(value).strip().lower()
-    if o["plan_id"]:
-        plan = get_plan(int(o["plan_id"]))
-        if plan:
-            return str(plan["provision_mode"] or "inventory").strip().lower()
-    return "inventory"
-
-
-def order_is_xui(o) -> bool:
-    return order_provision_mode(o) == "xui"
-
-
-def order_is_manual(o) -> bool:
-    return order_provision_mode(o) == "manual"
-
-
-def order_allows_renew(o) -> bool:
-    """Whether the order's plan (or snapshot) permits renewal."""
-    if not o:
-        return False
-    pid = _row_get(o, "plan_id", None)
-    plan = get_plan(int(pid)) if pid else None
-    if plan:
-        return plan_allows_renew(plan)
-    # Plan deleted: prefer the snapshotted behavior (manual products are usually
-    # one-off; keep renewal allowed only for legacy plans with no snapshot).
-    return True
-
-
-def order_xui_inbound_ids(o) -> list[int]:
-    if not o:
-        return []
-    try:
-        value = o["xui_inbound_ids_snapshot"]
-    except (KeyError, IndexError):
-        value = ""
-    return parse_inbound_ids(str(value or ""))
-
-
-def order_xui_traffic_gb(o) -> int:
-    try:
-        return max(0.0, float(o["xui_traffic_gb_snapshot"] or 0))
-    except (TypeError, ValueError, KeyError, IndexError):
-        return 0
-
-
-def order_xui_ip_limit(o) -> int:
-    try:
-        return max(0, int(o["xui_ip_limit_snapshot"] or 0))
-    except (TypeError, ValueError, KeyError, IndexError):
-        return 0
-
-
-def mark_order_paid(oid: int, *, approved_at: Optional[datetime] = None, source: str = "server-tehran") -> bool:
-    """Persist the successful payment timestamp without starting service validity."""
-    dt = approved_at or iran_now()
-    n = db_dt(dt)
-    with db() as c:
-        cur = c.execute(
-            "UPDATE orders SET purchased_at=COALESCE(purchased_at,?),time_source=COALESCE(time_source,?),updated_at=? WHERE id=?",
-            (n, source, now(), int(oid)),
-        )
-        return cur.rowcount == 1
-
-
-def order_has_no_expiry(o) -> bool:
-    """Order-level no-expiry snapshot; falls back to the plan for legacy rows."""
-    if not o:
-        return False
-    snap = _row_get(o, "no_expiry_snapshot", None)
-    if snap is not None:
-        return bool(int(snap or 0))
-    pid = _row_get(o, "plan_id", None)
-    plan = get_plan(int(pid)) if pid else None
-    return plan_has_no_expiry(plan)
-
-
 def _activation_window_in_tx(c: sqlite3.Connection, o, *, owner_uid: Optional[int], activation_dt: Optional[datetime]):
     """Prepare a deterministic service window inside an existing transaction.
 
@@ -4022,6 +3937,7 @@ from .features.catalog_store import *         # noqa: E402,F401,F403
 from .features.report_store import *          # noqa: E402,F401,F403
 from .features.admin_alerts_store import *    # noqa: E402,F401,F403
 from .features.analytics_store import *       # noqa: E402,F401,F403
+from .features.order_flags import *            # noqa: E402,F401,F403
 from .features.ticket_store import *          # noqa: E402,F401,F403
 from .features.coupon_store import *          # noqa: E402,F401,F403
 from .features.wheel_store import *           # noqa: E402,F401,F403
