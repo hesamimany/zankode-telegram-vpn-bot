@@ -87,9 +87,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Language onboarding: the default is the shop language (fa). A customer who
     # has never chosen one is asked explicitly instead of guessing from the
     # Telegram client locale; u:setlang:<code> stores the answer and opens home.
+    # The rest of /start still runs (welcome, referral confirmation, home) so a
+    # referral deep link never loses its registration message.
     if not user_language(u.id):
-        await send_language_picker(update.effective_message, u, was_known=was_known)
-        return
+        try:
+            await send_language_picker(update.effective_message, u, was_known=was_known)
+        except Exception:
+            log.warning("language picker failed", exc_info=True)
 
     # One header for the whole home screen (see ui.home_text): status first,
     # chrome never. The admin welcome paragraph is a first-visit-only intro.

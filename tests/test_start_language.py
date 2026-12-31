@@ -62,8 +62,10 @@ class StartLanguageTests(unittest.TestCase):
         update = self._run_start(1201, language_code="en-US")
         self.assertEqual(storage.user_language(1201), "")
         msgs = update.effective_message
-        self.assertIn("Choose your language", msgs.sent[-1])
-        kb = msgs.kwargs[-1].get("reply_markup")
+        picker_idx = next(
+            i for i, text in enumerate(msgs.sent) if "Choose your language" in text
+        )
+        kb = msgs.kwargs[picker_idx].get("reply_markup")
         cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
         self.assertIn("u:setlang:fa", cbs)
         self.assertIn("u:setlang:en", cbs)
