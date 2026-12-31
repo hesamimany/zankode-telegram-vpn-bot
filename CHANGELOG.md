@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.9 — 2026-12-31
+
+### Changed
+- **♻️ Link reset now rotates the subscription URL too**: besides a new UUID, the panel client gets a fresh `sub_id`, so `/sub/<old>` stops resolving (revoking a leaked link) instead of serving the new UUID. `xui_services.sub_id` is updated, `orders.delivered_config` is rewritten when it held the old subscription URL (so 📡 لینک اشتراک and the QR show the new link immediately), and the confirmation tells the customer their old link is dead and to re-add the new one.
+
 ## 2.2.8 — 2026-12-31
 
 ### Fixed
