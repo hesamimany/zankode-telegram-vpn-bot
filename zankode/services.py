@@ -505,6 +505,11 @@ async def operations_watch_loop(app: Application):
             trim_bot_log_if_needed()
             await retry_staged_deliveries(app)
             try:
+                from .features.provision_queue import process_provision_queue
+                await process_provision_queue(app)
+            except Exception:
+                log.warning("provision queue pass failed", exc_info=True)
+            try:
                 from .features.auto_renew import process_auto_renewals
                 await process_auto_renewals(app.bot)
             except Exception:
@@ -1517,6 +1522,15 @@ async def fulfill_approved_order(context, oid: int, actor: str = "system") -> bo
 
     if order_is_xui(o):
         delivered = await provision_xui_order(context, oid, actor=actor)
+        if not delivered and actor != "outbox":
+            # Panel down / provisioning error: queue it so the operations loop
+            # retries instead of leaving a paid order undelivered.
+            try:
+                from .features.provision_queue import enqueue
+
+                enqueue(oid, f"provision_failed;actor={actor}")
+            except Exception:
+                log.warning("provision queue enqueue failed order=%s", oid, exc_info=True)
         if delivered and int(o["is_gift"] or 0):
             await notify_referral_qualified(context, int(o["user_id"]), oid)
         return delivered
