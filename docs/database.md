@@ -2,6 +2,10 @@
 
 The bot runs on **SQLite by default**. PostgreSQL is optional and opt-in.
 
+Standing invariants (binary GB units, frozen destination card, no panel wording
+to customers, where new code lives) are recorded as
+[ADRs](adr/README.md).
+
 ## Choosing a backend
 
 | Variable | Values | Notes |

@@ -2,6 +2,9 @@
 
 Two ways to pay, one admin section (**🏦 پرداختها** in the panel):
 
+> Why the destination card is frozen at order creation: see
+> [ADR 0002](adr/0002-destination-card-frozen-at-order-create.md).
+
 | Method | Money lands in | Credited by |
 |---|---|---|
 | Card-to-card | one of your bank cards | an admin approving the receipt |
