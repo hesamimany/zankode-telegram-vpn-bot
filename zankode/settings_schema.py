@@ -73,6 +73,7 @@ SCHEMA: dict[str, SettingSpec] = {
     # Last version announced to admins after an update (see features/release_notes.py).
     "last_notified_version": _s("", 40),
     "unpaid_order_expiry_hours": _i("24", 0, 8760),
+    "expiry_grace_hours": _i("0", 0, 720),
     # wheel
     "wheel_enabled": _b("0"),
     "wheel_cost": _i("0", 0, 10_000_000),

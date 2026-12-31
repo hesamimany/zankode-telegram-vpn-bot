@@ -68,6 +68,8 @@ DEFAULTS = {
     "last_monthly_report": "",
     "last_notified_version": "",
     "unpaid_order_expiry_hours": "24",
+    # Hours an expired service stays connected before the expiry notice (0 = off).
+    "expiry_grace_hours": "0",
     "test_low_stock_threshold": "3",
     "test_low_stock_alerted": "0",
     "lost_customer_days": "60",
