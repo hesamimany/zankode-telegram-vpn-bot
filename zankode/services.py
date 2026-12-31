@@ -220,6 +220,59 @@ async def check_low_stock(bot, pid: int):
             (pid, level, now())
         )
 
+async def _apply_expiry_grace(bot, order, exp, grace_end, sent_stages) -> None:
+    """Keep an expired-in-grace service connected and tell its owner once.
+
+    The panel enforces expiry itself (``expiryTime``), so the grace window has
+    to be pushed to 3X-UI; if that call fails the customer keeps the normal
+    hard cutoff and only the reminder is recorded.
+    """
+    order_id = int(order["id"])
+    target_uid = int(order["service_owner_user_id"] or order["user_id"])
+    if int(order["is_gift"] or 0):
+        gift = gift_for_order(order_id)
+        if gift and gift["status"] == "redeemed" and gift["recipient_user_id"]:
+            target_uid = int(gift["recipient_user_id"])
+    svc = xui_service_for_order(order_id)
+    if svc and str(svc["client_email"] or "").strip():
+        try:
+            xui = XUIClient()
+            if xui.configured:
+                await xui.update_client(
+                    str(svc["client_email"]),
+                    expiryTime=int(grace_end.timestamp() * 1000),
+                    enable=True,
+                )
+        except Exception:
+            log.warning("expiry grace extension failed order=%s", order_id, exc_info=True)
+    kb_rows = []
+    if not int(order["is_gift"] or 0) and order_allows_renew(order):
+        kb_rows.append([InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{order_id}")])
+    kb_rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")])
+    try:
+        await bot.send_message(
+            target_uid,
+            premium_html(
+                f"⏳ <b>مهلت تمدید سرویس #{order_id}</b>\n\n"
+                f"💎 {esc(order['plan_title'])}\n"
+                f"📅 پایان اعتبار: <b>{jalali_date(exp)}</b>\n"
+                f"♻️ تا <b>{jalali_date(grace_end)}</b> سرویس وصل می‌ماند؛ "
+                "بعد از آن قطع می‌شود.\n\n"
+                "برای ادامه، همین حالا تمدید کن."
+            ),
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(kb_rows),
+        )
+    except TelegramError:
+        log.warning("expiry grace notification failed order=%s user=%s", order_id, target_uid)
+    stages = ",".join(sorted(set(sent_stages) | {"grace"}))
+    with db() as c:
+        c.execute(
+            "UPDATE orders SET expiry_remind_stage=?, updated_at=? WHERE id=?",
+            (stages, now(), order_id),
+        )
+
+
 async def process_expiry_notifications(bot):
     """Expiry reminders (configurable thresholds, e.g. 7/3/1 days) and expiry notice.
 
@@ -230,6 +283,7 @@ async def process_expiry_notifications(bot):
     """
     from .settings_schema import setting_csv_ints, setting_int, setting_bool
     n = iran_now()
+    grace_hours = max(0, min(720, setting_int("expiry_grace_hours", 0)))
     thresholds = sorted({int(d) for d in setting_csv_ints("expiry_reminder_days", "7,3,1") if int(d) > 0}, reverse=True)
     with db() as c:
         rows = c.execute(
@@ -258,6 +312,19 @@ async def process_expiry_notifications(bot):
             renew_rows.append([InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{o['id']}")])
             if can_fast:
                 renew_rows.append([InlineKeyboardButton("⚡ تمدید فوری با کیف پول", callback_data=f"u:renewfast:{o['id']}")])
+        if exp <= n and grace_hours > 0 and not o["expired_notified_at"]:
+            from datetime import timedelta
+
+            grace_end = exp + timedelta(hours=grace_hours)
+            if n < grace_end:
+                stage_set = {
+                    part.strip()
+                    for part in str(o["expiry_remind_stage"] or "").split(",")
+                    if part.strip()
+                }
+                if "grace" not in stage_set:
+                    await _apply_expiry_grace(bot, o, exp, grace_end, stage_set)
+                continue
         if exp <= n and not o["expired_notified_at"]:
             kb = InlineKeyboardMarkup(
                 renew_rows + [[InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]

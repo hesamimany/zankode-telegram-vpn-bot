@@ -123,6 +123,26 @@ async def _render_test_claim(q, old_claim) -> None:
     )
 
 
+def _order_subscription_url(order):
+    """Subscription URL for a completed order, or "" when there is none."""
+    try:
+        from ..features.service_link import subscription_url_for_order
+
+        return subscription_url_for_order(order)
+    except Exception:
+        return ""
+
+
+def _subscription_screen_kb(oid: int, has_qr: bool):
+    rows = []
+    if has_qr:
+        rows.append([user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="success")])
+    rows.append([user_button("📲 راه‌نمای اتصال", callback_data="u:install", style="primary")])
+    rows.append([user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")])
+    rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
 
@@ -1279,7 +1299,16 @@ async def user_callback(q, context, data: str):
         total = human_bytes(st.total_bytes) if st.total_bytes > 0 else "نامحدود"
         remaining = human_bytes(st.remaining_bytes) if st.remaining_bytes >= 0 else "نامحدود"
         online = "آنلاین 🟢" if st.online is True else ("آفلاین ⚪" if st.online is False else "نامشخص")
+        bar = usage_bar(st.used_bytes, st.total_bytes)
+        bar_line = f"<code>{bar}</code>\n" if bar else ""
         live_rows = [[user_button("🔄 بروزرسانی", callback_data=f"u:xui:{oid}", style="primary")]]
+        if not int(o["is_gift"] or 0) and _order_subscription_url(o):
+            live_rows.append([
+                user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
+                user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
+            ])
+        if not int(o["is_gift"] or 0) and xui_service_for_order(int(o["id"])):
+            live_rows.append([user_button("♻️ بازنشانی لینک", callback_data=f"u:svcreset:{oid}", style="danger")])
         try:
             from ..features.usage import quota_addon_options, quota_price_per_gb
             if quota_price_per_gb() > 0 and quota_addon_options() and not int(o["is_gift"] or 0):
@@ -1303,11 +1332,158 @@ async def user_callback(q, context, data: str):
             f"📦 {esc(o['plan_title'])}\n"
             f"📌 {'فعال ✅' if st.enabled else 'غیرفعال ⛔'} • {online}\n"
             f"📊 مصرف: <b>{human_bytes(st.used_bytes)}</b> از <b>{total}</b>\n"
+            f"{bar_line}"
             f"📥 باقی‌مانده: <b>{remaining}</b>\n"
             f"📱 IP Limit: <b>{st.limit_ip}</b>\n"
             f"📅 انقضا: <b>{expiry}</b>",
             InlineKeyboardMarkup(live_rows)
         )
+        return
+
+    if data == "u:install" or data.startswith("u:install:"):
+        from ..features import install_guide as ig
+
+        platform = ig.normalize_platform(data.rsplit(":", 1)[1]) if data.startswith("u:install:") else ""
+        if not platform:
+            rows = [[user_button(ig.PLATFORM_LABELS[code], callback_data=f"u:install:{code}", style="primary")]
+                    for code in ig.PLATFORMS]
+            rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
+            await edit(q, ig.hub_text(), InlineKeyboardMarkup(rows))
+            return
+        text = ig.guide_text(platform)
+        rows = [
+            [user_button("📡 لینک اشتراک", callback_data="u:services", style="success"),
+             user_button("📲 سیستم‌عامل دیگر", callback_data="u:install", style="primary")],
+            [user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")],
+        ]
+        await edit(q, text, InlineKeyboardMarkup(rows))
+        return
+
+    if data.startswith("u:svcreset:"):
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != int(uid)
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+            or not xui_service_for_order(int(o["id"]))
+        ):
+            await answer(q, "این سرویس قابل بازنشانی نیست.", True)
+            return
+        root_oid = service_root_id(int(o["id"]))
+        await edit(
+            q,
+            "♻️ <b>بازنشانی لینک سرویس</b>\n\n"
+            "با این کار یک شناسه جدید برای سرویس ساخته می‌شود:\n"
+            "• کانفیگ/لینک قبلی <b>از کار می‌افتد</b> و باید دوباره لینک را در برنامه اضافه کنی.\n"
+            "• حجم و زمان باقی‌مانده <b>تغییر نمی‌کند</b>.\n"
+            "• هر سرویس تا ۲۴ ساعت یک‌بار بازنشانی می‌شود.\n\n"
+            "مطمئنی؟",
+            InlineKeyboardMarkup([
+                [user_button("✅ تأیید و بازنشانی", callback_data=f"u:svcresetok:{root_oid}", style="danger")],
+                [user_button("↩️ سفارش", callback_data=f"u:order:{root_oid}", style="primary")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:svcresetok:"):
+        if rate_limit(context, uid, "svcreset", 10.0):
+            await answer(q, "کمی صبر کن و دوباره تلاش کن.", True)
+            return
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if not o or int(o["user_id"]) != int(uid):
+            await answer(q, "این سرویس قابل بازنشانی نیست.", True)
+            return
+        from ..features.service_reset import reset_service_link
+
+        ok, message = await reset_service_link(int(oid), int(uid))
+        if not ok:
+            await edit(
+                q,
+                f"♻️ <b>بازنشانی لینک سرویس</b>\n\n{esc(message)}",
+                InlineKeyboardMarkup([
+                    [user_button("↩️ سرویس", callback_data=f"u:xui:{oid}", style="primary")],
+                    [user_button("🎫 پشتیبانی", callback_data="u:support", style="danger")],
+                ]),
+            )
+            return
+        await edit(
+            q,
+            f"♻️ <b>بازنشانی لینک سرویس</b>\n\n{esc(message)}\n\n"
+            "از بخش «📡 لینک اشتراک» لینک تازه را بردار و در برنامه اضافه کن.",
+            InlineKeyboardMarkup([
+                [user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success")],
+                [user_button("↩️ سرویس", callback_data=f"u:xui:{oid}", style="primary")],
+            ]),
+        )
+        return
+
+    if data.startswith("u:sublink:") or data.startswith("u:subqr:"):
+        is_qr = data.startswith("u:subqr:")
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != int(uid)
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+        ):
+            await answer(q, "لینک اشتراک برای این سفارش در دسترس نیست.", True)
+            return
+        url = _order_subscription_url(o)
+        if not url:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                "برای این سفارش لینک اشتراک ثبت نشده است؛ همان کانفیگ تحویل‌شده را استفاده کن.",
+                InlineKeyboardMarkup([
+                    [user_button("🔐 دریافت کانفیگ", callback_data=f"u:config:{oid}", style="primary")],
+                    [user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")],
+                ]),
+            )
+            return
+        if not is_qr:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                f"<code>{esc(url)}</code>\n\n"
+                "این لینک را در برنامه‌ای مثل v2rayNG، Hiddify یا Streisand اضافه کن.\n"
+                "با تمدید یا تغییر حجم، همین لینک به‌روز می‌شود و نیازی به تنظیم دوباره نیست.",
+                _subscription_screen_kb(int(oid), has_qr=True),
+            )
+            return
+        from ..features import qr as qr_mod
+
+        blob = qr_mod.qr_bytes_or_none(url)
+        if not blob:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                f"<code>{esc(url)}</code>\n\n"
+                "نمایش تصویر QR در این نسخه فعال نیست؛ لینک بالا را کپی کن.",
+                _subscription_screen_kb(int(oid), has_qr=False),
+            )
+            return
+        try:
+            await context.bot.send_photo(
+                chat_id=int(uid),
+                photo=blob,
+                caption=(
+                    "🔳 <b>QR لینک اشتراک</b>\n\n"
+                    f"📦 {esc(o['plan_title'] or '')}\n"
+                    "این تصویر را با دوربین برنامه اسکن کن."
+                ),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([
+                    [user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")],
+                ]),
+            )
+        except Exception:
+            await answer(q, "ارسال تصویر QR ناموفق بود؛ لینک را از صفحه‌ی لینک اشتراک کپی کن.", True)
+            return
+        await answer(q, "QR ارسال شد.", False)
         return
 
     if data.startswith("u:config:"):
@@ -1532,6 +1708,13 @@ async def user_callback(q, context, data: str):
             if not int(o["is_gift"] or 0):
                 if xui_service_for_order(int(o["id"])):
                     rows.append([user_button("🔌 وضعیت لحظه‌ای سرویس", callback_data=f"u:xui:{oid}", style="primary")])
+                if _order_subscription_url(o):
+                    rows.append([
+                        user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
+                        user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
+                    ])
+                if xui_service_for_order(int(o["id"])):
+                    rows.append([user_button("♻️ بازنشانی لینک", callback_data=f"u:svcreset:{oid}", style="danger")])
                 if o["delivered_file_id"] or (o["delivered_config"] and len(str(o["delivered_config"])) > 1800):
                     rows.append([user_button("🔐 دریافت دوباره کانفیگ", callback_data=f"u:config:{oid}", style="primary")])
                 if o["delivered_config"]:
@@ -1539,6 +1722,7 @@ async def user_callback(q, context, data: str):
                         "🌐 لینک مرورگر کانفیگ", callback_data=f"u:portal:{oid}",
                         style="primary",
                     )])
+                rows.append([user_button("📲 راه‌نمای اتصال", callback_data="u:install", style="primary")])
                 root_oid = service_root_id(int(o["id"]))
                 if service_alias(root_oid):
                     rows.append([user_button("✏️ تغییر نام سرویس", callback_data=f"u:svcname:{root_oid}", style="primary")])

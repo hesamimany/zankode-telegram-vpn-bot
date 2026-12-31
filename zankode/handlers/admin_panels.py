@@ -226,6 +226,7 @@ async def render_lifecycle_settings(q):
         f"🔔 روزهای یادآوری انقضا: <b>{','.join(str(x) for x in setting_csv_ints('expiry_reminder_days', '7,3,1'))}</b>\n"
         f"🔁 تمدید خودکار: {'روشن ✅' if auto_on else 'خاموش ⛔'}"
         f" • پنجره: <b>{setting_int('auto_renew_hours', 24)}</b> ساعت\n"
+        f"♻️ مهلت بعد از انقضا: <b>{setting_int('expiry_grace_hours', 0)}</b> ساعت\n"
         f"⚠️ هشدار مصرف: <b>{setting_int('usage_alert_percent', 80)}٪</b>\n"
         f"➕ قیمت هر گیگ اضافه: <b>{money(setting_int('quota_addon_price_per_gb', 20000))}</b>\n"
         f"📦 گزینه‌های حجم اضافه: <b>{','.join(str(x) for x in setting_csv_ints('quota_addon_options', '1,2,5'))}</b> گیگ",
@@ -242,6 +243,7 @@ async def render_lifecycle_settings(q):
                 InlineKeyboardButton("➕ قیمت هر گیگ", callback_data="a:lifeprompt:quota_price"),
                 InlineKeyboardButton("📦 گزینه‌ها", callback_data="a:lifeprompt:quota_options"),
             ],
+            [InlineKeyboardButton("♻️ مهلت بعد از انقضا", callback_data="a:lifeprompt:grace")],
             [InlineKeyboardButton("🔙 تنظیمات", callback_data="a:settings")],
         ]),
     )

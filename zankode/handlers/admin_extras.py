@@ -155,6 +155,7 @@ async def handle_extra_callback(q, context, data: str, aid: int) -> bool:
             "backup_keep": ("backup_retention", "🧹 چند نسخه آخر نگه داشته شود؟"),
             "portal_base": ("portal_base_url", "🔗 آدرس پایه پورتال (مثل <code>https://cfg.example.com</code>). خالی = خودکار."),
             "portal_ttl": ("portal_token_ttl_hours", "⏳ لینک مرورگر چند ساعت معتبر باشد؟"),
+            "grace": ("expiry_grace_hours", "♻️ بعد از انقضا چند ساعت سرویس متصل بماند؟ (۰ = خاموش، تا ۷۲۰)"),
         }
         entry = mapping.get(key)
         if not entry:

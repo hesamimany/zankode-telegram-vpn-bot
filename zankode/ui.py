@@ -960,6 +960,20 @@ def _service_expiry_datetime(o, xsvc=None):
     return exp
 
 
+def usage_bar(used, total, width: int = 10) -> str:
+    """Text traffic bar (``▓▓░░░░░░░░ 23٪``); "" when the quota is unlimited."""
+    try:
+        used_i, total_i = int(used or 0), int(total or 0)
+    except (TypeError, ValueError):
+        return ""
+    if total_i <= 0:
+        return ""
+    size = max(4, min(20, int(width)))
+    pct = max(0, min(100, used_i * 100 // total_i))
+    filled = max(0, min(size, round(pct * size / 100)))
+    return f"{'▓' * filled}{'░' * (size - filled)} {pct}٪"
+
+
 def service_usage_block(o, xsvc=None) -> str:
     """Remaining quota + remaining time for an order/service (multi-line)."""
     lines: list[str] = []
@@ -969,6 +983,9 @@ def service_usage_block(o, xsvc=None) -> str:
         if total > 0:
             remaining = max(0, total - used)
             lines.append(f"📊 مصرف: <b>{human_bytes(used)}</b> از <b>{human_bytes(total)}</b>")
+            bar = usage_bar(used, total)
+            if bar:
+                lines.append(f"<code>{bar}</code>")
             lines.append(f"📥 باقی‌مانده حجم: <b>{human_bytes(remaining)}</b>")
         else:
             lines.append(f"📊 مصرف: <b>{human_bytes(used)}</b> • حجم: <b>نامحدود</b>")

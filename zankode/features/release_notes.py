@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any, Optional
 
+import html
+
 MAX_BULLETS = 10
 MAX_BULLET_CHARS = 220
 
@@ -112,28 +114,41 @@ def notes_for(version: str, text: Optional[str] = None) -> list[str]:
     return out
 
 
-def digest_text(version: str, bullets: list[str], *, extra: int = 0) -> str:
-    """Persian digest body for the admin notification."""
-    lines = [f"🚀 <b>نسخه جدید نصب شد: {version}</b>"]
+def digest_text(version: str, bullets: list[str], *, extra: int = 0, lang: str = "fa") -> str:
+    """Digest body in ``lang`` (Persian by default); bullets are HTML-escaped."""
+    from ..i18n import t
+
+    lines = [t("release.heading", lang=lang, version=version)]
     if bullets:
         lines.append("")
-        lines.extend(f"• {b}" for b in bullets)
+        lines.extend(f"• {html.escape(str(b))}" for b in bullets)
         if extra > 0:
-            lines.append(f"• … و {extra} مورد دیگر")
+            lines.append("• " + t("release.more", lang=lang, count=extra))
     else:
         lines.append("")
-        lines.append("فهرست تغییرات برای این نسخه در دسترس نیست.")
+        lines.append(t("release.empty", lang=lang))
     return "\n".join(lines)
 
 
-def build_digest(version: str, text: Optional[str] = None) -> tuple[str, dict[str, Any]]:
-    """``(message_body, meta)`` for ``notify_release``; safe on any input."""
+def build_digest(
+    version: str, text: Optional[str] = None, lang: str = "fa"
+) -> tuple[str, dict[str, Any]]:
+    """``(message_body, meta)`` for one recipient language; safe on any input.
+
+    Persian recipients get the curated Persian bullets when the release has
+    them (``release_notes_fa.PERSIAN_NOTES``), otherwise the changelog bullets.
+    """
     bullets = notes_for(version, text)
+    if str(lang or "").lower() == "fa":
+        from .release_notes_fa import persian_notes_for
+
+        bullets = persian_notes_for(version) or bullets
     total = len(bullets)
     shown = bullets[:MAX_BULLETS]
-    return digest_text(version, shown, extra=max(0, total - len(shown))), {
+    return digest_text(version, shown, extra=max(0, total - len(shown)), lang=lang), {
         "bullets": len(shown),
         "version": version,
+        "lang": lang,
     }
 
 
@@ -147,7 +162,9 @@ async def notify_release(context) -> str:
 
     * unchanged version → nothing (0 sends);
     * stored value differs (or is empty, i.e. the first boot after this feature
-      or a brand-new install) → send the digest through ``notify_admins``;
+      or a brand-new install) → send the digest to every admin holding
+      ``panel.view``, each in their own language (``users.language``, else the
+      shop-wide ``ui_language``);
     * the stored value only advances when at least one admin received it, so a
       Telegram outage retries on the next boot instead of swallowing the note.
 
@@ -155,9 +172,11 @@ async def notify_release(context) -> str:
     from starting.
     """
     try:
+        from ..config import premium_html
+        from ..i18n import language_for
+        from ..notify import bot_of
+        from ..roles import CAP_PANEL, admin_ids_with
         from ..storage import audit, set_setting, setting
-        from ..notify import notify_admins
-        from ..roles import CAP_PANEL
     except Exception:                                    # pragma: no cover
         return ""
     try:
@@ -165,12 +184,28 @@ async def notify_release(context) -> str:
         stored = str(setting(SETTING_KEY, "") or "").strip()
         if not version or stored == version:
             return ""
-        body, meta = build_digest(version)
-        sent = await notify_admins(context, CAP_PANEL, body, kind="")
+        bot = bot_of(context)
+        sent = 0
+        langs: list[str] = []
+        for uid in admin_ids_with(CAP_PANEL):
+            lang = language_for(int(uid))
+            body, meta = build_digest(version, lang=lang)
+            try:
+                await bot.send_message(
+                    int(uid), premium_html(body), parse_mode="HTML"
+                )
+            except Exception:
+                continue
+            sent += 1
+            langs.append(lang)
         if not sent:
             return ""
         set_setting(SETTING_KEY, version)
-        audit(None, "release_notified", f"{version};sent={sent};bullets={meta['bullets']}")
+        audit(
+            None,
+            "release_notified",
+            f"{version};sent={sent};langs={','.join(sorted(set(langs)))};bullets={meta['bullets']}",
+        )
         return version
     except Exception:
         try:

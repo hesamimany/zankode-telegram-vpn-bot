@@ -13,3 +13,6 @@ payments-core[postgres]>=0.1.0,<0.2
 pillow>=10.1
 # Optional at runtime, used for encrypted scheduled backups (BACKUP_PASSPHRASE).
 cryptography>=42
+# QR codes for subscription links (zankode/features/qr.py). The [pil] extra
+# renders PNG through Pillow, which is already required for the wheel.
+qrcode[pil]>=7.4

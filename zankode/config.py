@@ -68,6 +68,8 @@ DEFAULTS = {
     "last_monthly_report": "",
     "last_notified_version": "",
     "unpaid_order_expiry_hours": "24",
+    # Hours an expired service stays connected before the expiry notice (0 = off).
+    "expiry_grace_hours": "0",
     "test_low_stock_threshold": "3",
     "test_low_stock_alerted": "0",
     "lost_customer_days": "60",
@@ -106,6 +108,10 @@ DEFAULTS = {
     "crypto_rate_updated_at": "",
     "force_join_enabled": "0",
     "force_join_channel": "",
+    # Optional admin overrides for the install guide screen (empty = built-in).
+    "install_guide_android": "",
+    "install_guide_ios": "",
+    "install_guide_windows": "",
     "user_icon_shop": "",
     "user_icon_account": "",
     "user_icon_services": "",

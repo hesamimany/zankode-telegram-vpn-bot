@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.3 — 2026-12-31
+
+### Added
+- **Subscription link + QR screen** (`u:sublink` / `u:subqr`): the order and live-service screens open a copyable subscription link with a QR photo (falls back to text when `qrcode` is missing), for completed non-gift orders that actually have a subscription URL.
+- **Customer-initiated link reset** (`u:svcreset`): new panel UUID for one service, canonical comment re-stamped, audited; one reset per service per 24 h, blocked while the customer has an open ticket, panel failure leaves the old credential.
+- **Traffic usage bar** on the live service screen (`ui.usage_bar`).
+- **Expiry grace window** (`expiry_grace_hours`): an expired service stays connected for the configured hours (panel `expiryTime` extended, one notice, stage `grace`) before the normal expiry notice; new lifecycle setting prompt.
+- **Install wizard** (`u:install`): text-only per-platform connection guide with optional admin overrides (`install_guide_android|ios|windows`).
+
+### Changed
+- Release digest is now sent per admin in their own language: Persian bullets from `features/release_notes_fa.py` when the recipient's language is `fa` (`users.language`, else `ui_language`), English otherwise; bullets are HTML-escaped.
+
 ## 2.2.2 — 2026-12-31
 
 ### Added

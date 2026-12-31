@@ -73,6 +73,7 @@ SCHEMA: dict[str, SettingSpec] = {
     # Last version announced to admins after an update (see features/release_notes.py).
     "last_notified_version": _s("", 40),
     "unpaid_order_expiry_hours": _i("24", 0, 8760),
+    "expiry_grace_hours": _i("0", 0, 720),
     # wheel
     "wheel_enabled": _b("0"),
     "wheel_cost": _i("0", 0, 10_000_000),
@@ -112,6 +113,10 @@ SCHEMA: dict[str, SettingSpec] = {
     # force join
     "force_join_enabled": _b("0"),
     "force_join_channel": _s("", 400),
+    # Install guide overrides (see features/install_guide.py); empty = default.
+    "install_guide_android": _s("", 2000),
+    "install_guide_ios": _s("", 2000),
+    "install_guide_windows": _s("", 2000),
     # tickets
     "ticket_sla_minutes": _i("30", 0, 525600),
     "ticket_nudge_days": _i("3", 0, 3650),
