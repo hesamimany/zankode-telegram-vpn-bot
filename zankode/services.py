@@ -220,7 +220,7 @@ async def check_low_stock(bot, pid: int):
             (pid, level, now())
         )
 
-async def _apply_expiry_grace(bot, order, exp, grace_end, sent_stages) -> None:
+async def _apply_expiry_grace(bot, order, exp, grace_end, sent_stages, *, notify: bool = True) -> None:
     """Keep an expired-in-grace service connected and tell its owner once.
 
     The panel enforces expiry itself (``expiryTime``), so the grace window has
@@ -245,6 +245,14 @@ async def _apply_expiry_grace(bot, order, exp, grace_end, sent_stages) -> None:
                 )
         except Exception:
             log.warning("expiry grace extension failed order=%s", order_id, exc_info=True)
+    if not notify:
+        stages = ",".join(sorted(set(sent_stages) | {"grace"}))
+        with db() as c:
+            c.execute(
+                "UPDATE orders SET expiry_remind_stage=?, updated_at=? WHERE id=?",
+                (stages, now(), order_id),
+            )
+        return
     kb_rows = []
     if not int(order["is_gift"] or 0) and order_allows_renew(order):
         kb_rows.append([InlineKeyboardButton("🔄 تمدید سریع", callback_data=f"u:renew:{order_id}")])
@@ -300,6 +308,7 @@ async def process_expiry_notifications(bot):
         gift = gift_for_order(int(o["id"])) if int(o["is_gift"] or 0) else None
         if gift and gift["status"] == "redeemed" and gift["recipient_user_id"]:
             target_uid = int(gift["recipient_user_id"])
+        wants = user_wants_reminders(target_uid)
         renewable = bool(not int(o["is_gift"] or 0) and order_allows_renew(o))
         plan = get_plan(int(o["plan_id"])) if o["plan_id"] else None
         can_fast = bool(
@@ -323,9 +332,11 @@ async def process_expiry_notifications(bot):
                     if part.strip()
                 }
                 if "grace" not in stage_set:
-                    await _apply_expiry_grace(bot, o, exp, grace_end, stage_set)
+                    await _apply_expiry_grace(bot, o, exp, grace_end, stage_set, notify=wants)
                 continue
         if exp <= n and not o["expired_notified_at"]:
+            if not wants:
+                continue
             kb = InlineKeyboardMarkup(
                 renew_rows + [[InlineKeyboardButton("🏠 منوی اصلی", callback_data="u:home")]]
                 if renewable else
@@ -352,7 +363,7 @@ async def process_expiry_notifications(bot):
                         (now(), o["id"]),
                     )
             continue
-        if not (n < exp):
+        if not (n < exp) or not wants:
             continue
         days_left = max(1, int(((exp - n).total_seconds() + 86399) // 86400))
         sent = {part.strip() for part in str(o["expiry_remind_stage"] or "").split(",") if part.strip()}

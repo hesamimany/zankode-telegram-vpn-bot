@@ -193,18 +193,20 @@ async def user_callback(q, context, data: str):
         return
 
     if data == "u:wallet":
+        from ..i18n import t_user
+
         bal = wallet_balance(uid)
         txs = wallet_transactions(uid, 8)
         lines = [
-            f"💳 <b>حساب {esc(brand())}</b>",
-            f"\n💰 موجودی فعلی: <b>{money(bal)}</b>",
+            t_user(uid, "wallet.title", brand=esc(brand())),
+            "\n" + t_user(uid, "wallet.balance", amount=money(bal)),
         ]
         if txs:
-            lines.append("\n🕘 <b>آخرین تراکنش‌ها:</b>")
+            lines.append("\n" + t_user(uid, "wallet.last_tx"))
             for tx in txs:
                 sign = "+" if int(tx["amount"]) >= 0 else ""
                 lines.append(
-                    f"{sign}{money(tx['amount'])} • {esc(tx_label(tx['tx_type']))}"
+                    f"{sign}{money(tx['amount'])} • {esc(tx_label(tx['tx_type'], int(uid)))}"
                     f" • {esc(jalali_date(tx['created_at']))}"
                 )
 
@@ -212,10 +214,10 @@ async def user_callback(q, context, data: str):
             q,
             "\n".join(lines),
             InlineKeyboardMarkup([
-                [user_button("➕ شارژ حساب", callback_data="u:wtopupmenu", style="success")],
-                [user_button("🎁 ثبت کد هدیه", callback_data="u:bonus", style="success")],
-                [user_button("⭐ باشگاه امتیازها", callback_data="u:loyalty", style="primary")],
-                [user_menu_button("home", "منوی اصلی", callback_data="u:home", style="danger")],
+                [user_button(t_user(uid, "btn.topup"), callback_data="u:wtopupmenu", style="success")],
+                [user_button(t_user(uid, "btn.bonus_code"), callback_data="u:bonus", style="success")],
+                [user_button(t_user(uid, "btn.loyalty"), callback_data="u:loyalty", style="primary")],
+                [user_menu_button("home", t_user(uid, "btn.home"), callback_data="u:home", style="danger")],
             ])
         )
         return
@@ -557,6 +559,49 @@ async def user_callback(q, context, data: str):
             account_text(q.from_user),
             account_kb(int(uid)),
         )
+        return
+
+    if data == "u:settings":
+        from ..features import profile as profile_mod
+
+        await edit(q, profile_mod.profile_text(int(uid)), profile_mod.profile_kb(int(uid)))
+        return
+
+    if data == "u:settings:reminders":
+        from ..features import profile as profile_mod
+        from ..i18n import t_user
+
+        new_state = not user_wants_reminders(uid)
+        set_user_reminders(uid, new_state)
+        audit(uid, "user_reminders", "on" if new_state else "off")
+        await answer(
+            q,
+            t_user(uid, "settings.reminders_saved_on" if new_state else "settings.reminders_saved_off"),
+            False,
+        )
+        await edit(q, profile_mod.profile_text(int(uid)), profile_mod.profile_kb(int(uid)))
+        return
+
+    if data == "u:settings:export":
+        from ..features import profile as profile_mod
+        from ..i18n import t_user
+
+        try:
+            blob, filename = profile_mod.export_user_data(int(uid))
+        except Exception:
+            await answer(q, t_user(uid, "settings.export_failed"), True)
+            return
+        try:
+            await context.bot.send_document(
+                chat_id=int(uid),
+                document=blob,
+                filename=filename,
+                caption=t_user(uid, "settings.export_caption"),
+            )
+        except Exception:
+            await answer(q, t_user(uid, "settings.export_failed"), True)
+            return
+        await answer(q, t_user(uid, "settings.export_caption"), False)
         return
 
     if data == "u:lang":

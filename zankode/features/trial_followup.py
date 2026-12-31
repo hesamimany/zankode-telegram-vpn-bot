@@ -17,7 +17,7 @@ from datetime import timedelta
 
 from ..config import *  # noqa: F401,F403
 from ..settings_schema import setting_int
-from ..storage import COMPLETED, audit, db, setting_on
+from ..storage import COMPLETED, audit, db, setting_on, user_wants_reminders
 from ..utils import iran_now, parse_db_dt
 
 MAX_SENDS_PER_RUN = 50
@@ -95,6 +95,8 @@ async def process_trial_followup(bot) -> int:
             break
         uid = int(claim["user_id"])
         if int(claim["is_blocked"] or 0):
+            continue
+        if not user_wants_reminders(uid):
             continue
         try:
             if is_admin(uid):

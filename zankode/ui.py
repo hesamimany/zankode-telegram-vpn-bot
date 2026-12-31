@@ -226,6 +226,7 @@ def account_kb(uid: int = 0) -> InlineKeyboardMarkup:
         ],
         [
             user_button(label("btn.invoice"), callback_data="u:invoice", style="primary"),
+            user_button(label("btn.settings"), callback_data="u:settings", style="primary"),
         ],
         [
             user_button(
@@ -851,13 +852,19 @@ TX_LABELS = {
     "bonus_code": "کد هدیه",
 }
 
-def tx_label(tx_type: str) -> str:
+def tx_label(tx_type: str, uid: int = 0) -> str:
     """Persian label for a wallet transaction type.
 
     The wallet screen is user-facing, so raw machine identifiers
     (``referral_commission``) never reach it.
     """
     key = str(tx_type or "").strip().lower()
+    if uid:
+        from .i18n import CATALOG, t_user
+
+        name = f"tx.{key}"
+        if any(name in CATALOG[code] for code in CATALOG):
+            return t_user(uid, name)
     return TX_LABELS.get(key) or key.replace("_", " ")
 
 def referral_text(uid: int, bot_username: str) -> str:
