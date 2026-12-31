@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.7 — 2026-12-31
+
+### Fixed
+- **3X-UI client update payload, second half**: `allowedIPs` / `forwardedPorts` come back from GET as strings while the update endpoint expects `[]string` (`cannot unmarshal string into ... clientPayloadWithHwid.allowedIPs of type []string`). `update_client()` now normalises both, so link reset / renewal / alias re-stamp complete on this panel build.
+
 ## 2.2.6 — 2026-12-31
 
 ### Fixed
