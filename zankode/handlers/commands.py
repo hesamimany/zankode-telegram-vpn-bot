@@ -11,6 +11,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     u = update.effective_user
     was_known = get_user(u.id) is not None
     upsert_user(u)
+    # First contact records the client's language when we have a catalog for it;
+    # the user can override it later from the account screen (u:lang).
+    try:
+        if not user_language(u.id):
+            from ..i18n import detect_language
+            chosen = detect_language(getattr(u, "language_code", ""))
+            if chosen:
+                set_user_language(u.id, chosen)
+    except Exception:
+        log.warning("could not record user language uid=%s", getattr(u, "id", "?"), exc_info=True)
 
     if update.effective_chat and update.effective_chat.type != "private":
         await access_ok(update)

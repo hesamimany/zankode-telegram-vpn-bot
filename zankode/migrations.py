@@ -176,6 +176,11 @@ def _v9_service_alias(c) -> None:
     _ensure_column(c, "orders", "service_alias", "TEXT NOT NULL DEFAULT ''")
 
 
+def _v10_user_language(c) -> None:
+    """Per-user interface language ("" = follow the global ui_language setting)."""
+    _ensure_column(c, "users", "language", "TEXT NOT NULL DEFAULT ''")
+
+
 MIGRATIONS: list[Migration] = [
     (2, "lifecycle_auto_renew_usage", _v2_lifecycle),
     (3, "loyalty_program", _v3_loyalty),
@@ -185,6 +190,7 @@ MIGRATIONS: list[Migration] = [
     (7, "backup_runs", _v7_backup_runs),
     (8, "portal_last_viewed", _v8_portal_touch),
     (9, "service_alias", _v9_service_alias),
+    (10, "user_language", _v10_user_language),
 ]
 
 BASELINE_VERSION = 1

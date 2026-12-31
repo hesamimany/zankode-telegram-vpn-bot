@@ -205,7 +205,8 @@ def init_db():
             last_seen TEXT NOT NULL,
             test_review_required INTEGER NOT NULL DEFAULT 0,
             test_review_reason TEXT,
-            wallet_balance INTEGER NOT NULL DEFAULT 0
+            wallet_balance INTEGER NOT NULL DEFAULT 0,
+            language TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS settings(
             key TEXT PRIMARY KEY,
@@ -1099,6 +1100,22 @@ def upsert_user(u):
 def get_user(uid: int):
     with db() as c:
         return c.execute("SELECT * FROM users WHERE user_id=?", (uid,)).fetchone()
+
+
+def user_language(uid: int) -> str:
+    """Language the user picked ("" = never chosen, follow ui_language)."""
+    with db() as c:
+        row = c.execute("SELECT language FROM users WHERE user_id=?", (int(uid),)).fetchone()
+    try:
+        return str(row["language"] or "").strip().lower() if row else ""
+    except (IndexError, KeyError, TypeError):
+        return ""
+
+
+def set_user_language(uid: int, lang: str) -> None:
+    value = str(lang or "").strip().lower()[:8]
+    with db() as c:
+        c.execute("UPDATE users SET language=? WHERE user_id=?", (value, int(uid)))
 
 def blocked(uid: int) -> bool:
     r = get_user(uid)

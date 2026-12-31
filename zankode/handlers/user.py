@@ -489,6 +489,45 @@ async def user_callback(q, context, data: str):
         )
         return
 
+    if data == "u:lang":
+        from ..i18n import CATALOG, language_for, t
+        current = language_for(uid)
+        names = {"fa": t("lang.fa", lang=current), "en": t("lang.en", lang=current)}
+        rows = []
+        for code in CATALOG:
+            label = names.get(code, code)
+            if code == current:
+                label = f"✅ {label}"
+            rows.append([user_button(label, callback_data=f"u:lang:{code}", style="primary")])
+        rows.append([user_button(t("common.back", lang=current), callback_data="u:account", style="danger")])
+        await edit(
+            q,
+            f"🌐 <b>{esc(t('lang.title', lang=current))}</b>\n\n"
+            f"{esc(t('lang.current', lang=current, name=names.get(current, current)))}\n"
+            f"{esc(t('lang.choose', lang=current))}",
+            InlineKeyboardMarkup(rows),
+        )
+        return
+
+    if data.startswith("u:lang:"):
+        from ..i18n import CATALOG, t
+        code = data.rsplit(":", 1)[1].strip().lower()
+        if code not in CATALOG:
+            await answer(q, "زبان پشتیبانی نمی‌شود.", True)
+            return
+        set_user_language(uid, code)
+        name = t(f"lang.{code}", lang=code)
+        await edit(
+            q,
+            f"🌐 <b>{esc(t('lang.title', lang=code))}</b>\n\n"
+            f"{esc(t('lang.saved', lang=code, name=name))}",
+            InlineKeyboardMarkup([
+                [user_button(t("common.back", lang=code), callback_data="u:account", style="primary")],
+                [user_button(t("common.main_menu", lang=code), callback_data="u:home", style="danger")],
+            ]),
+        )
+        return
+
     if data == "u:services":
         services = delivered_services(uid)
         gifts = received_gifts(uid)
