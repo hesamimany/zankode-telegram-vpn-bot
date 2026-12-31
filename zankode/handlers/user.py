@@ -123,6 +123,25 @@ async def _render_test_claim(q, old_claim) -> None:
     )
 
 
+def _order_subscription_url(order):
+    """Subscription URL for a completed order, or "" when there is none."""
+    try:
+        from ..features.service_link import subscription_url_for_order
+
+        return subscription_url_for_order(order)
+    except Exception:
+        return ""
+
+
+def _subscription_screen_kb(oid: int, has_qr: bool):
+    rows = []
+    if has_qr:
+        rows.append([user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="success")])
+    rows.append([user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")])
+    rows.append([user_button("🏠 منوی اصلی", callback_data="u:home", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+
 async def user_callback(q, context, data: str):
     uid = q.from_user.id
 
@@ -1280,6 +1299,11 @@ async def user_callback(q, context, data: str):
         remaining = human_bytes(st.remaining_bytes) if st.remaining_bytes >= 0 else "نامحدود"
         online = "آنلاین 🟢" if st.online is True else ("آفلاین ⚪" if st.online is False else "نامشخص")
         live_rows = [[user_button("🔄 بروزرسانی", callback_data=f"u:xui:{oid}", style="primary")]]
+        if not int(o["is_gift"] or 0) and _order_subscription_url(o):
+            live_rows.append([
+                user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
+                user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
+            ])
         try:
             from ..features.usage import quota_addon_options, quota_price_per_gb
             if quota_price_per_gb() > 0 and quota_addon_options() and not int(o["is_gift"] or 0):
@@ -1308,6 +1332,72 @@ async def user_callback(q, context, data: str):
             f"📅 انقضا: <b>{expiry}</b>",
             InlineKeyboardMarkup(live_rows)
         )
+        return
+
+    if data.startswith("u:sublink:") or data.startswith("u:subqr:"):
+        is_qr = data.startswith("u:subqr:")
+        oid = to_int(data.rsplit(":", 1)[1])
+        o = get_order(oid) if oid is not None else None
+        if (
+            not o
+            or int(o["user_id"]) != int(uid)
+            or o["status"] != COMPLETED
+            or int(o["is_gift"] or 0)
+        ):
+            await answer(q, "لینک اشتراک برای این سفارش در دسترس نیست.", True)
+            return
+        url = _order_subscription_url(o)
+        if not url:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                "برای این سفارش لینک اشتراک ثبت نشده است؛ همان کانفیگ تحویل‌شده را استفاده کن.",
+                InlineKeyboardMarkup([
+                    [user_button("🔐 دریافت کانفیگ", callback_data=f"u:config:{oid}", style="primary")],
+                    [user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")],
+                ]),
+            )
+            return
+        if not is_qr:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                f"<code>{esc(url)}</code>\n\n"
+                "این لینک را در برنامه‌ای مثل v2rayNG، Hiddify یا Streisand اضافه کن.\n"
+                "با تمدید یا تغییر حجم، همین لینک به‌روز می‌شود و نیازی به تنظیم دوباره نیست.",
+                _subscription_screen_kb(int(oid), has_qr=True),
+            )
+            return
+        from ..features import qr as qr_mod
+
+        blob = qr_mod.qr_bytes_or_none(url)
+        if not blob:
+            await edit(
+                q,
+                "📡 <b>لینک اشتراک</b>\n\n"
+                f"<code>{esc(url)}</code>\n\n"
+                "نمایش تصویر QR در این نسخه فعال نیست؛ لینک بالا را کپی کن.",
+                _subscription_screen_kb(int(oid), has_qr=False),
+            )
+            return
+        try:
+            await context.bot.send_photo(
+                chat_id=int(uid),
+                photo=blob,
+                caption=(
+                    "🔳 <b>QR لینک اشتراک</b>\n\n"
+                    f"📦 {esc(o['plan_title'] or '')}\n"
+                    "این تصویر را با دوربین برنامه اسکن کن."
+                ),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([
+                    [user_button("↩️ سفارش", callback_data=f"u:order:{oid}", style="danger")],
+                ]),
+            )
+        except Exception:
+            await answer(q, "ارسال تصویر QR ناموفق بود؛ لینک را از صفحه‌ی لینک اشتراک کپی کن.", True)
+            return
+        await answer(q, "QR ارسال شد.", False)
         return
 
     if data.startswith("u:config:"):
@@ -1532,6 +1622,11 @@ async def user_callback(q, context, data: str):
             if not int(o["is_gift"] or 0):
                 if xui_service_for_order(int(o["id"])):
                     rows.append([user_button("🔌 وضعیت لحظه‌ای سرویس", callback_data=f"u:xui:{oid}", style="primary")])
+                if _order_subscription_url(o):
+                    rows.append([
+                        user_button("📡 لینک اشتراک", callback_data=f"u:sublink:{oid}", style="success"),
+                        user_button("🔳 QR اشتراک", callback_data=f"u:subqr:{oid}", style="primary"),
+                    ])
                 if o["delivered_file_id"] or (o["delivered_config"] and len(str(o["delivered_config"])) > 1800):
                     rows.append([user_button("🔐 دریافت دوباره کانفیگ", callback_data=f"u:config:{oid}", style="primary")])
                 if o["delivered_config"]:
