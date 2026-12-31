@@ -88,7 +88,8 @@ class UpdateClientPayloadTests(unittest.IsolatedAsyncioTestCase):
         )
         await xui.update_client("zk_1_1", comment="c")
         self.assertEqual(seen["body"]["allowedIPs"], [])
-        self.assertEqual(seen["body"]["forwardedPorts"], ["8080", "8443"])
+        # forwardedPorts is a Go string field on this API — never turn it into a list
+        self.assertEqual(seen["body"]["forwardedPorts"], "8080;8443")
 
 
 if __name__ == "__main__":

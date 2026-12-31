@@ -12,6 +12,10 @@ so a release is never blocked on translation.
 from __future__ import annotations
 
 PERSIAN_NOTES: dict[str, list[str]] = {
+    "2.2.8": [
+        "اصلاح نهایی ویرایش سرویس روی پنل: فقط allowedIPs باید لیست باشد و forwardedPorts رشته می‌ماند.",
+        "تست زنده روی پنل انجام شد: ویرایش/بازنشانی لینک حالا بدون خطا انجام می‌شود.",
+    ],
     "2.2.7": [
         "ادامه‌ی رفع خطای ویرایش سرویس روی پنل: دو فیلد لیستی (allowedIPs و forwardedPorts) حالا درست ارسال می‌شوند.",
         "با این اصلاح، بازنشانی لینک، تمدید و تغییر نام سرویس روی پنل کامل انجام می‌شود.",
